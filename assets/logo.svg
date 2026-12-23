@@ -1,0 +1,14 @@
+<!--
+  Copyright (C) 2026 PierrunoYT
+  SPDX-License-Identifier: GPL-3.0-or-later
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="Ferrium">
+  <defs>
+    <linearGradient id="rust" gradientUnits="userSpaceOnUse" x1="70" y1="14" x2="186" y2="242">
+      <stop offset="0" stop-color="#e8793f"/>
+      <stop offset="1" stop-color="#a83508"/>
+    </linearGradient>
+  </defs>
+  <path d="M128 28 214.600 78v100L128 228 41.400 178V78z" fill="url(#rust)" stroke="url(#rust)" stroke-width="28" stroke-linejoin="round"/>
+  <path d="M92 90a16 16 0 0 1 16-16h57a7 7 0 0 1 7 7v14a7 7 0 0 1-7 7h-45v18h33a7 7 0 0 1 7 7v12a7 7 0 0 1-7 7h-33v29a7 7 0 0 1-7 7H99a7 7 0 0 1-7-7z" fill="#fff"/>
+</svg>

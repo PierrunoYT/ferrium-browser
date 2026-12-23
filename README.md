@@ -1,3 +1,5 @@
+<img src="assets/logo.svg" alt="" width="96">
+
 # Ferrium Browser
 
 A small web browser for Windows, built in Rust.
