@@ -210,8 +210,9 @@ pub fn attach_tab(
             None
         });
     }
+    // On `window.close()`, wry destroys the page before any other handler of `close` runs.
     let closed = sender(UserEvent::Closed);
-    webview.connect_close(move |_| closed());
+    webview.connect_destroy(move |_| closed());
 
     // Returning `false` lets WebKitGTK go on and make the window fullscreen.
     let entered = sender(|id| UserEvent::Fullscreen(id, true));
