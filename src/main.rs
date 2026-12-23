@@ -4,43 +4,37 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-#[cfg(not(windows))]
-compile_error!("Ferrium currently supports Windows only");
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+compile_error!("Ferrium supports Windows, macOS and Linux");
 
 mod address;
-mod native;
+mod platform;
 
-use std::{cell::Cell, env, path::PathBuf, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    env,
+    path::Path,
+    rc::Rc,
+};
 
 use serde::{Deserialize, Serialize};
 use tao::{
-    dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
+    dpi::LogicalSize,
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy},
-    platform::windows::{IconExtWindows, WindowBuilderExtWindows},
-    window::{Fullscreen, Icon, Window, WindowBuilder},
+    window::{Fullscreen, Window, WindowBuilder},
 };
-use webview2_com::Microsoft::Web::WebView2::Win32::{
-    ICoreWebView2Deferral, ICoreWebView2NewWindowRequestedEventArgs,
-};
-use wry::{
-    PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows,
-    WebViewExtWindows,
-};
+use wry::{WebContext, WebView, WebViewBuilder};
 
 const HOME: &str = "https://duckduckgo.com/";
 /// Height of the tab strip and toolbar in logical pixels; must match `body` in `shell.html`.
 const SHELL_HEIGHT: f64 = 82.0;
-/// Replaces wry's defaults, which turn off SmartScreen and let every page autoplay sound.
-const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI";
-
-/// Resource number that `winresource` gives the icon embedded by `build.rs`.
-const ICON_RESOURCE: u16 = 1;
+const ZOOM_STEP: f64 = 1.1;
 
 type TabId = u32;
 
 /// Something the user asked for, from the shell page or a keyboard shortcut.
-#[derive(Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(tag = "type", content = "value", rename_all = "camelCase")]
 enum Command {
     /// The shell page has loaded and can be rendered.
@@ -60,6 +54,10 @@ enum Command {
     Stop,
     FocusAddress,
     ToggleFullscreen,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    Print,
 }
 
 enum UserEvent {
@@ -68,12 +66,18 @@ enum UserEvent {
     Changed(TabId),
     Title(TabId, String),
     Loading(TabId, bool),
+    /// A page entered or left fullscreen. WebKit handles this alone on macOS.
+    #[cfg(not(target_os = "macos"))]
     Fullscreen(TabId, bool),
     Closed(TabId),
-    NewWindow {
-        args: ICoreWebView2NewWindowRequestedEventArgs,
-        deferral: ICoreWebView2Deferral,
-    },
+    /// The file name of a finished download, or `None` if it failed.
+    Downloaded(Option<String>),
+    /// A page asks for a popup, which needs a tab.
+    #[cfg(windows)]
+    NewWindow(platform::PopupRequest),
+    /// A page opened a popup, whose tab exists already.
+    #[cfg(not(windows))]
+    Opened(Box<Tab>),
 }
 
 struct Tab {
@@ -81,6 +85,8 @@ struct Tab {
     webview: WebView,
     title: String,
     loading: bool,
+    zoom: f64,
+    _hooks: platform::Hooks,
 }
 
 #[derive(Serialize)]
@@ -99,42 +105,114 @@ struct ShellTab<'a> {
     loading: bool,
 }
 
-struct App {
+/// Creates tabs. Shared with the pages, because on macOS and Linux a popup needs its tab right away.
+struct TabFactory {
     // Webviews are declared before the window so they are dropped first.
-    tabs: Vec<Tab>,
     shell: WebView,
+    host: platform::Host,
     window: Window,
-    active: usize,
-    next_id: TabId,
-    fullscreen: bool,
-    shell_focused: Rc<Cell<bool>>,
+    /// Holds cookies and other site data. WebKitGTK needs it as long as any webview exists.
+    context: RefCell<WebContext>,
+    next_id: Cell<TabId>,
     proxy: EventLoopProxy<UserEvent>,
+}
+
+impl TabFactory {
+    /// Without a URL nothing is loaded, as a popup requires.
+    fn build(
+        self: &Rc<Self>,
+        url: Option<&str>,
+        opener: Option<platform::Opener>,
+    ) -> wry::Result<Tab> {
+        let id = self.next_id.get();
+        self.next_id.set(id + 1);
+
+        let titles = self.proxy.clone();
+        let mut context = self.context.borrow_mut();
+        let mut builder = WebViewBuilder::new_with_web_context(&mut context)
+            .with_devtools(true)
+            .with_hotkeys_zoom(true)
+            .with_autoplay(false)
+            .with_back_forward_navigation_gestures(true)
+            .with_document_title_changed_handler(move |title| {
+                let _ = titles.send_event(UserEvent::Title(id, title));
+            });
+        #[cfg(not(windows))]
+        {
+            let factory = self.clone();
+            builder = builder.with_new_window_req_handler(move |_, features| {
+                match factory.build(None, Some(features.opener)) {
+                    Ok(tab) => {
+                        let response = platform::popup_response(&tab.webview);
+                        let _ = factory.proxy.send_event(UserEvent::Opened(Box::new(tab)));
+                        response
+                    }
+                    Err(error) => {
+                        eprintln!("ferrium: {error}");
+                        wry::NewWindowResponse::Deny
+                    }
+                }
+            });
+        }
+        if cfg!(target_os = "macos") {
+            builder = with_downloads(builder, &self.proxy);
+        }
+        if let Some(url) = url {
+            builder = builder.with_url(url);
+        }
+        let webview = self.host.build_tab(&self.window, &self.shell, builder, opener)?;
+        let hooks = platform::attach_tab(&webview, id, &self.proxy)?;
+        Ok(Tab {
+            id,
+            webview,
+            title: String::new(),
+            loading: url.is_some(),
+            zoom: 1.0,
+            _hooks: hooks,
+        })
+    }
+}
+
+/// Saves downloads to the Downloads folder. On Windows, WebView2 does this and shows its own list.
+fn with_downloads<'a>(
+    builder: WebViewBuilder<'a>,
+    proxy: &EventLoopProxy<UserEvent>,
+) -> WebViewBuilder<'a> {
+    let proxy = proxy.clone();
+    builder.with_download_started_handler(|_, _| true).with_download_completed_handler(
+        move |_, path, success| {
+            let name = path.as_deref().and_then(Path::file_name);
+            let name = name.map_or_else(|| "file".into(), |name| name.to_string_lossy());
+            let _ = proxy.send_event(UserEvent::Downloaded(success.then(|| name.into_owned())));
+        },
+    )
+}
+
+struct App {
+    tabs: Vec<Tab>,
+    factory: Rc<TabFactory>,
+    active: usize,
+    fullscreen: bool,
+    /// Whether the toolbar has the keyboard, rather than the page.
+    shell_focused: Rc<Cell<bool>>,
 }
 
 impl App {
     fn new(event_loop: &EventLoop<UserEvent>) -> Result<Self, Box<dyn std::error::Error>> {
-        let scale = event_loop.primary_monitor().map_or(1.0, |monitor| monitor.scale_factor());
-        let icon = |size: f64| {
-            Icon::from_resource(ICON_RESOURCE, Some(LogicalSize::new(size, size).to_physical(scale)))
-        };
         let window = WindowBuilder::new()
             .with_title("Ferrium")
-            .with_window_icon(Some(icon(16.0)?))
-            .with_taskbar_icon(Some(icon(32.0)?))
             .with_inner_size(LogicalSize::new(1280.0, 800.0))
-            .with_min_inner_size(LogicalSize::new(480.0, 320.0))
-            .build(event_loop)?;
+            .with_min_inner_size(LogicalSize::new(480.0, 320.0));
+        let window = platform::with_icon(window, event_loop)?.build(event_loop)?;
         let proxy = event_loop.create_proxy();
         let shell_focused = Rc::new(Cell::new(false));
 
-        let data_dir = env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is not set")?;
-        let mut context = WebContext::new(Some(PathBuf::from(data_dir).join("Ferrium")));
+        let host = platform::Host::new(&window, &proxy, &shell_focused)?;
+        let mut context = WebContext::new(platform::data_dir());
         let commands = proxy.clone();
-        let shell = WebViewBuilder::new_with_web_context(&mut context)
-            .with_additional_browser_args(BROWSER_ARGS)
-            .with_browser_accelerator_keys(false)
+        let mut shell = WebViewBuilder::new_with_web_context(&mut context)
             .with_devtools(false)
-            .with_bounds(shell_bounds(&window))
+            .with_autoplay(false)
             .with_html(include_str!("shell.html"))
             // The shell controls the browser, so nothing dropped on it may replace it.
             .with_navigation_handler(|url| url == "about:blank" || url.starts_with("data:text/html"))
@@ -142,19 +220,26 @@ impl App {
                 if let Ok(command) = serde_json::from_str(request.body()) {
                     let _ = commands.send_event(UserEvent::Command(command));
                 }
-            })
-            .build_as_child(&window)?;
-        native::attach_input(&shell.controller(), &proxy, &shell_focused, true)?;
+            });
+        if cfg!(target_os = "linux") {
+            // WebKitGTK reports the downloads of all webviews of a context together.
+            shell = with_downloads(shell, &proxy);
+        }
+        let shell = host.build_shell(&window, shell)?;
 
         let mut app = Self {
             tabs: Vec::new(),
-            shell,
-            window,
+            factory: Rc::new(TabFactory {
+                shell,
+                host,
+                window,
+                context: RefCell::new(context),
+                next_id: Cell::new(0),
+                proxy,
+            }),
             active: 0,
-            next_id: 0,
             fullscreen: false,
             shell_focused,
-            proxy,
         };
         let urls: Vec<String> = env::args().skip(1).filter_map(|arg| address::resolve(&arg)).collect();
         for url in &urls {
@@ -167,41 +252,15 @@ impl App {
         Ok(app)
     }
 
-    /// Opens a tab and switches to it. Without a URL nothing is loaded, as a popup requires.
-    fn open_tab(&mut self, url: Option<&str>) -> wry::Result<&Tab> {
-        let id = self.next_id;
-        self.next_id += 1;
+    /// Opens a tab and switches to it.
+    fn open_tab(&mut self, url: Option<&str>) -> wry::Result<()> {
+        let tab = self.factory.build(url, None)?;
+        self.add(tab)
+    }
 
-        let (titles, starts, loads) = (self.proxy.clone(), self.proxy.clone(), self.proxy.clone());
-        let mut builder = WebViewBuilder::new()
-            // Sharing the environment shares the cookies and lets popups reach their opener.
-            .with_environment(self.shell.environment())
-            .with_bounds(self.page_bounds())
-            .with_devtools(true)
-            .with_hotkeys_zoom(true)
-            .with_back_forward_navigation_gestures(true)
-            .with_document_title_changed_handler(move |title| {
-                let _ = titles.send_event(UserEvent::Title(id, title));
-            })
-            .with_navigation_handler(move |_| {
-                let _ = starts.send_event(UserEvent::Loading(id, true));
-                true
-            })
-            .with_on_page_load_handler(move |event, _| {
-                if matches!(event, PageLoadEvent::Finished) {
-                    let _ = loads.send_event(UserEvent::Loading(id, false));
-                }
-            });
-        if let Some(url) = url {
-            builder = builder.with_url(url);
-        }
-        let webview = builder.build_as_child(&self.window)?;
-        native::attach_input(&webview.controller(), &self.proxy, &self.shell_focused, false)?;
-        native::attach_tab(&webview.webview(), id, &self.proxy)?;
-
-        self.tabs.push(Tab { id, webview, title: String::new(), loading: url.is_some() });
-        self.select(self.tabs.len() - 1)?;
-        Ok(&self.tabs[self.active])
+    fn add(&mut self, tab: Tab) -> wry::Result<()> {
+        self.tabs.push(tab);
+        self.select(self.tabs.len() - 1)
     }
 
     fn select(&mut self, index: usize) -> wry::Result<()> {
@@ -264,6 +323,7 @@ impl App {
                     self.render()?;
                 }
             }
+            #[cfg(not(target_os = "macos"))]
             UserEvent::Fullscreen(id, fullscreen) => {
                 if self.tabs[self.active].id == id {
                     self.fullscreen = fullscreen;
@@ -275,14 +335,28 @@ impl App {
                     return self.close(index);
                 }
             }
-            UserEvent::NewWindow { args, deferral } => {
-                // Always complete the deferral: the opening page is blocked until then.
-                let opened = self
-                    .open_tab(None)
-                    .and_then(|tab| Ok(unsafe { args.SetNewWindow(&tab.webview.webview()) }?));
-                unsafe { deferral.Complete() }?;
-                opened?;
+            UserEvent::Downloaded(name) => {
+                let message = match name {
+                    Some(name) => format!("Downloaded {name}"),
+                    None => "Download failed".to_owned(),
+                };
+                let message = serde_json::to_string(&message).expect("text is serializable");
+                self.factory.shell.evaluate_script(&format!("window.notify?.({message})"))?;
             }
+            #[cfg(windows)]
+            UserEvent::NewWindow(request) => match self.factory.build(None, None) {
+                Ok(tab) => {
+                    let completed = request.complete(Some(&tab.webview));
+                    self.add(tab)?;
+                    completed?;
+                }
+                Err(error) => {
+                    request.complete(None)?;
+                    return Err(error);
+                }
+            },
+            #[cfg(not(windows))]
+            UserEvent::Opened(tab) => self.add(*tab)?,
         }
         Ok(true)
     }
@@ -325,7 +399,11 @@ impl App {
             Command::Back => page.go_back()?,
             Command::Forward => page.go_forward()?,
             Command::Reload => page.reload()?,
-            Command::Stop => unsafe { page.webview().Stop() }?,
+            Command::Stop => platform::stop(page)?,
+            Command::Print => page.print()?,
+            Command::ZoomIn => self.zoom(|zoom| zoom * ZOOM_STEP)?,
+            Command::ZoomOut => self.zoom(|zoom| zoom / ZOOM_STEP)?,
+            Command::ZoomReset => self.zoom(|_| 1.0)?,
             Command::FocusAddress => {
                 if self.fullscreen {
                     self.fullscreen = false;
@@ -341,6 +419,12 @@ impl App {
         Ok(true)
     }
 
+    fn zoom(&mut self, change: impl Fn(f64) -> f64) -> wry::Result<()> {
+        let tab = &mut self.tabs[self.active];
+        tab.zoom = change(tab.zoom).clamp(0.25, 5.0);
+        tab.webview.zoom(tab.zoom)
+    }
+
     fn focus_page(&self) -> wry::Result<()> {
         self.shell_focused.set(false);
         self.focus_webview(&self.tabs[self.active].webview)
@@ -348,37 +432,35 @@ impl App {
 
     fn focus_address(&self) -> wry::Result<()> {
         self.shell_focused.set(true);
-        self.focus_webview(&self.shell)?;
+        self.focus_webview(&self.factory.shell)?;
         // The page may still be loading; it asks again through `Command::Ready`.
-        self.shell.evaluate_script("window.focusAddress?.()")
+        self.factory.shell.evaluate_script("window.focusAddress?.()")
     }
 
     fn focus_webview(&self, webview: &WebView) -> wry::Result<()> {
         // WebView2 refuses focus while minimized; it is restored when the window is activated.
-        if self.window.is_minimized() { Ok(()) } else { webview.focus() }
+        if self.factory.window.is_minimized() { Ok(()) } else { webview.focus() }
     }
 
-    fn page_bounds(&self) -> Rect {
-        let size = self.window.inner_size();
-        let top = if self.fullscreen { 0 } else { shell_height(&self.window) };
-        Rect {
-            position: PhysicalPosition::new(0, top).into(),
-            size: PhysicalSize::new(size.width, size.height.saturating_sub(top)).into(),
-        }
+    /// Mac users expect the toolbar in fullscreen; WebKit shows fullscreen videos in a window of
+    /// their own there.
+    fn shell_visible(&self) -> bool {
+        cfg!(target_os = "macos") || !self.fullscreen
     }
 
     fn layout(&self) -> wry::Result<()> {
-        if self.window.is_minimized() {
+        let TabFactory { window, shell, .. } = &*self.factory;
+        if window.is_minimized() {
             return Ok(());
         }
-        self.shell.set_bounds(shell_bounds(&self.window))?;
-        self.tabs[self.active].webview.set_bounds(self.page_bounds())
+        platform::layout(window, shell, &self.tabs[self.active].webview, self.shell_visible())
     }
 
     fn apply_fullscreen(&self) -> wry::Result<()> {
-        if self.window.fullscreen().is_some() != self.fullscreen {
-            self.window.set_fullscreen(self.fullscreen.then_some(Fullscreen::Borderless(None)));
-            self.shell.set_visible(!self.fullscreen)?;
+        let TabFactory { window, shell, .. } = &*self.factory;
+        if window.fullscreen().is_some() != self.fullscreen {
+            window.set_fullscreen(self.fullscreen.then_some(Fullscreen::Borderless(None)));
+            shell.set_visible(self.shell_visible())?;
         }
         self.layout()
     }
@@ -386,7 +468,7 @@ impl App {
     fn render(&self) -> wry::Result<()> {
         let tab = &self.tabs[self.active];
         let title = if tab.title.is_empty() { "New tab" } else { &tab.title };
-        self.window.set_title(&format!("{title} - Ferrium"));
+        self.factory.window.set_title(&format!("{title} - Ferrium"));
 
         let state = ShellState {
             tabs: self
@@ -400,36 +482,35 @@ impl App {
             can_go_forward: tab.webview.can_go_forward()?,
         };
         let state = serde_json::to_string(&state).expect("shell state is serializable");
-        self.shell.evaluate_script(&format!("window.render?.({state})"))
+        self.factory.shell.evaluate_script(&format!("window.render?.({state})"))
     }
 
     fn window_event(&mut self, event: WindowEvent) -> wry::Result<()> {
         match event {
             WindowEvent::Resized(_) => self.layout(),
+            // macOS and GTK return the keyboard to the right webview themselves.
+            #[cfg(windows)]
             WindowEvent::Focused(true) if self.shell_focused.get() => {
-                self.focus_webview(&self.shell)
+                self.focus_webview(&self.factory.shell)
             }
+            #[cfg(windows)]
             WindowEvent::Focused(true) => self.focus_page(),
-            // Keeps menus and autofill popups next to the page.
+            #[cfg(windows)]
             WindowEvent::Moved(_) => {
-                for webview in [&self.shell, &self.tabs[self.active].webview] {
-                    unsafe { webview.controller().NotifyParentWindowPositionChanged() }?;
-                }
-                Ok(())
+                platform::window_moved([&self.factory.shell, &self.tabs[self.active].webview])
             }
             _ => Ok(()),
         }
     }
-}
 
-fn shell_height(window: &Window) -> u32 {
-    (SHELL_HEIGHT * window.scale_factor()).round() as u32
-}
-
-fn shell_bounds(window: &Window) -> Rect {
-    Rect {
-        position: PhysicalPosition::new(0, 0).into(),
-        size: PhysicalSize::new(window.inner_size().width, shell_height(window)).into(),
+    #[cfg(target_os = "macos")]
+    fn run_menu_commands(&mut self) -> wry::Result<bool> {
+        for command in self.factory.host.menu_commands() {
+            if !self.run(command)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 
@@ -438,9 +519,9 @@ fn main() {
     let mut app = match App::new(&event_loop) {
         Ok(app) => Some(app),
         Err(error) => {
-            native::show_error(&format!(
-                "Ferrium could not start.\n\n{error}\n\n\
-                 It needs the Microsoft Edge WebView2 Runtime, which is included in Windows 11."
+            platform::show_error(&format!(
+                "Ferrium could not start.\n\n{error}\n\n{}",
+                platform::START_HINT
             ));
             return;
         }
@@ -453,12 +534,14 @@ fn main() {
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => Ok(false),
             Event::WindowEvent { event, .. } => browser.window_event(event).map(|()| true),
             Event::UserEvent(event) => browser.handle(event),
+            #[cfg(target_os = "macos")]
+            Event::MainEventsCleared => browser.run_menu_commands(),
             _ => Ok(true),
         };
         match keep_running {
             Ok(true) => {}
             Ok(false) => {
-                // The event loop exits the process without dropping its state, and WebView2 needs
+                // The event loop exits the process without dropping its state, and the engines need
                 // a clean shutdown to save cookies.
                 app = None;
                 *control_flow = ControlFlow::Exit;

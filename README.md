@@ -117,7 +117,7 @@ cargo test
 | Path | Contents |
 | --- | --- |
 | `src/main.rs` | Window, tabs and commands |
-| `src/native.rs` | Shortcuts, popups and other WebView2 events |
+| `src/platform/` | What differs between Windows, macOS and Linux |
 | `src/address.rs` | Deciding between an address and a search |
 | `src/shell.html` | Tab strip and toolbar |
 | `build.rs` | Turning `assets/logo.svg` into the app icon |

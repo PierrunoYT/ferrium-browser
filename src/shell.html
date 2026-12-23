@@ -10,17 +10,28 @@
 <style>
   :root {
     color-scheme: light dark;
-    --strip: light-dark(#e4ddd8, #1b1715);
-    --bar: light-dark(#fbf9f7, #2b2522);
-    --field: light-dark(#eee8e4, #1b1715);
-    --hover: light-dark(#0000001a, #ffffff1f);
-    --text: light-dark(#2b211c, #f3ebe6);
-    --muted: light-dark(#6d5d54, #b3a49b);
-    --accent: light-dark(#b7410e, #e8794a);
+    --strip: #e4ddd8;
+    --bar: #fbf9f7;
+    --field: #eee8e4;
+    --hover: #0000001a;
+    --text: #2b211c;
+    --muted: #6d5d54;
+    --accent: #b7410e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --strip: #1b1715;
+      --bar: #2b2522;
+      --field: #1b1715;
+      --hover: #ffffff1f;
+      --text: #f3ebe6;
+      --muted: #b3a49b;
+      --accent: #e8794a;
+    }
   }
   * { box-sizing: border-box; }
   body {
-    margin: 0; height: 82px; overflow: hidden; user-select: none; cursor: default;
+    margin: 0; height: 82px; overflow: hidden; -webkit-user-select: none; user-select: none; cursor: default;
     background: var(--bar); color: var(--text); font: 13px "Segoe UI", system-ui, sans-serif;
   }
   button {
@@ -59,28 +70,33 @@
   #insecure { padding-left: 14px; color: var(--accent); white-space: nowrap; }
   #address {
     flex: 1; min-width: 0; height: 100%; padding: 0 14px; border: 0; outline: 0;
-    background: none; color: inherit; font: 14px "Segoe UI", system-ui, sans-serif; user-select: text;
+    background: none; color: inherit; font: 14px "Segoe UI", system-ui, sans-serif;
+    -webkit-user-select: text; user-select: text;
   }
+  #notice { max-width: 40%; padding: 0 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>
 
 <div id="strip">
   <div id="tabs" role="tablist" aria-label="Tabs"></div>
-  <button id="new" title="New tab (Ctrl+T)" aria-label="New tab"><svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg></button>
+  <button id="new" aria-label="New tab"><svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg></button>
 </div>
 <div id="bar">
-  <button id="back" title="Back (Alt+Left)" aria-label="Back"><svg viewBox="0 0 16 16"><path d="M13 8H3m4.5-4.5L3 8l4.500 4.500"/></svg></button>
-  <button id="forward" title="Forward (Alt+Right)" aria-label="Forward"><svg viewBox="0 0 16 16"><path d="M3 8h10M8.500 3.500 13 8l-4.500 4.500"/></svg></button>
+  <button id="back" aria-label="Back"><svg viewBox="0 0 16 16"><path d="M13 8H3m4.5-4.5L3 8l4.500 4.500"/></svg></button>
+  <button id="forward" aria-label="Forward"><svg viewBox="0 0 16 16"><path d="M3 8h10M8.500 3.500 13 8l-4.500 4.500"/></svg></button>
   <button id="reload"><svg viewBox="0 0 16 16"><path/></svg></button>
   <form id="field">
     <span id="insecure" hidden>Not secure</span>
     <input id="address" aria-label="Address" placeholder="Search or enter address" autocomplete="off" spellcheck="false">
   </form>
+  <span id="notice" role="status" hidden></span>
 </div>
 
 <script>
   const $ = id => document.getElementById(id);
   const send = (type, value) => window.ipc.postMessage(JSON.stringify({ type, value }));
   const address = $("address");
+  const mac = navigator.platform.startsWith("Mac");
+  const hint = (text, keys, macKeys) => `${text} (${mac ? macKeys : keys})`;
   const tabs = new Map();
   let state;
 
@@ -93,7 +109,7 @@
     tab.role = "tab";
     const title = document.createElement("span");
     const close = document.createElement("button");
-    close.title = "Close tab (Ctrl+W)";
+    close.title = hint("Close tab", "Ctrl+W", "⌘W");
     close.ariaLabel = "Close tab";
     close.innerHTML = '<svg viewBox="0 0 16 16"><path d="m3 3 10 10M13 3 3 13"/></svg>';
     close.onclick = () => send("closeTab", id);
@@ -101,7 +117,7 @@
       if (event.button === 0 && !close.contains(event.target)) send("selectTab", id);
       if (event.button === 1) event.preventDefault();
     };
-    tab.onauxclick = event => { if (event.button === 1) send("closeTab", id); };
+    tab.onmouseup = event => { if (event.button === 1) send("closeTab", id); };
     tab.append(title, close);
     $("tabs").append(tab);
     tabs.set(id, tab);
@@ -129,7 +145,7 @@
     const loading = next.tabs.find(tab => tab.id === next.active).loading;
     const reload = $("reload");
     reload.dataset.command = loading ? "stop" : "reload";
-    reload.title = loading ? "Stop" : "Reload (F5)";
+    reload.title = loading ? "Stop" : hint("Reload", "F5", "⌘R");
     reload.ariaLabel = loading ? "Stop" : "Reload";
     reload.querySelector("path").setAttribute("d",
       loading ? "m4 4 8 8M12 4l-8 8" : "M13 8a5 5 0 1 1-1.500-3.500L13 6m0-3v3h-3");
@@ -145,6 +161,19 @@
   };
 
   window.focusAddress = () => { address.focus(); address.select(); };
+
+  let noticeTimer;
+  window.notify = text => {
+    const notice = $("notice");
+    notice.textContent = notice.title = text;
+    notice.hidden = false;
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => { notice.hidden = true; }, 6000);
+  };
+
+  $("new").title = hint("New tab", "Ctrl+T", "⌘T");
+  $("back").title = hint("Back", "Alt+Left", "⌘[");
+  $("forward").title = hint("Forward", "Alt+Right", "⌘]");
 
   $("new").onclick = () => send("newTab");
   $("back").onclick = () => send("back");

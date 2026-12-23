@@ -1,0 +1,529 @@
+// Copyright (C) 2026 PierrunoYT
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Additional permission under GPLv3 section 7: see LICENSE-EXCEPTION.md.
+
+//! WKWebView, and the parts of it that wry does not expose.
+
+use std::{
+    cell::{Cell, RefCell},
+    error::Error,
+    ffi::c_void,
+    path::PathBuf,
+    ptr,
+    rc::Rc,
+};
+
+use block2::Block;
+use muda::{
+    Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu,
+    accelerator::{Accelerator, Code, Modifiers},
+};
+use objc2::{
+    DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    rc::Retained,
+    runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject, Sel},
+};
+use objc2_app_kit::{
+    NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSTextField,
+};
+use objc2_foundation::{
+    NSDictionary, NSError, NSKeyValueObservingOptions, NSObjectNSKeyValueObserverRegistration,
+    NSPoint, NSRect, NSSize, NSString, NSURL, NSURLErrorCancelled, NSURLErrorDomain,
+    NSURLErrorFailingURLErrorKey, NSURLRequest, ns_string,
+};
+use objc2_web_kit::{WKFrameInfo, WKNavigation, WKNavigationDelegate, WKUIDelegate, WKWebView};
+use tao::{
+    event_loop::{EventLoop, EventLoopProxy},
+    window::{Window, WindowBuilder},
+};
+use wry::{
+    NewWindowOpener, NewWindowResponse, PermissionResponse, WebView, WebViewBuilder,
+    WebViewBuilderExtMacos, WebViewExtMacOS,
+};
+
+use super::bounds::{page_bounds, shell_bounds};
+use crate::{Command, TabId, UserEvent};
+
+pub const START_HINT: &str = "It needs macOS 12 or later.";
+/// Without the Safari part, many sites call the browser unsupported.
+const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 \
+                          (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+const OBSERVED: [&str; 4] = ["URL", "loading", "canGoBack", "canGoForward"];
+
+pub type Opener = NewWindowOpener;
+
+pub fn show_error(message: &str) {
+    if let Some(mtm) = MainThreadMarker::new() {
+        let alert = NSAlert::new(mtm);
+        alert.setAlertStyle(NSAlertStyle::Critical);
+        alert.setMessageText(ns_string!("Ferrium"));
+        alert.setInformativeText(&NSString::from_str(message));
+        alert.runModal();
+    }
+}
+
+/// WebKit chooses the folder itself.
+pub fn data_dir() -> Option<PathBuf> {
+    None
+}
+
+/// Windows have no icon on macOS.
+pub fn with_icon(
+    builder: WindowBuilder,
+    _event_loop: &EventLoop<UserEvent>,
+) -> Result<WindowBuilder, Box<dyn Error>> {
+    Ok(builder)
+}
+
+pub struct Host {
+    /// Removed from the menu bar when dropped.
+    _menu: Menu,
+    commands: RefCell<Vec<(MenuId, Command)>>,
+}
+
+impl Host {
+    pub fn new(
+        _window: &Window,
+        _proxy: &EventLoopProxy<UserEvent>,
+        _shell_focused: &Rc<Cell<bool>>,
+    ) -> Result<Self, Box<dyn Error>> {
+        let mut commands = Vec::new();
+        let menu = menu(&mut commands)?;
+        menu.init_for_nsapp();
+        Ok(Self { _menu: menu, commands: RefCell::new(commands) })
+    }
+
+    pub fn build_shell(&self, window: &Window, builder: WebViewBuilder) -> wry::Result<WebView> {
+        builder.with_bounds(shell_bounds(window)).build_as_child(window)
+    }
+
+    pub fn build_tab(
+        &self,
+        window: &Window,
+        _shell: &WebView,
+        mut builder: WebViewBuilder,
+        opener: Option<Opener>,
+    ) -> wry::Result<WebView> {
+        if let Some(opener) = opener {
+            builder = builder.with_webview_configuration(opener.target_configuration);
+        }
+        builder
+            .with_user_agent(USER_AGENT)
+            // By default, wry gives every site the camera and microphone without asking.
+            .with_permission_handler(|_| PermissionResponse::Default)
+            .with_bounds(page_bounds(window, true))
+            .build_as_child(window)
+    }
+
+    /// The commands chosen in the menu bar, or with its shortcuts, since the last call.
+    pub fn menu_commands(&self) -> Vec<Command> {
+        let commands = self.commands.borrow();
+        MenuEvent::receiver()
+            .try_iter()
+            .filter_map(|event| {
+                commands.iter().find(|(id, _)| *id == event.id).map(|(_, command)| command.clone())
+            })
+            .collect()
+    }
+}
+
+/// Also needed for copy and paste, which macOS only offers through an Edit menu.
+fn menu(commands: &mut Vec<(MenuId, Command)>) -> muda::Result<Menu> {
+    let mut item = |text: &str, modifiers: Modifiers, code: Code, command: Command| {
+        let item = MenuItem::new(text, true, Some(Accelerator::new(modifiers, code)));
+        commands.push((item.id().clone(), command));
+        item
+    };
+    let separator = PredefinedMenuItem::separator;
+    let cmd = Modifiers::META;
+
+    let app = Submenu::with_items(
+        "Ferrium",
+        true,
+        &[
+            &PredefinedMenuItem::about(None, None),
+            &separator(),
+            &PredefinedMenuItem::hide(None),
+            &PredefinedMenuItem::hide_others(None),
+            &PredefinedMenuItem::show_all(None),
+            &separator(),
+            &PredefinedMenuItem::quit(None),
+        ],
+    )?;
+    let file = Submenu::with_items(
+        "File",
+        true,
+        &[
+            &item("New Tab", cmd, Code::KeyT, Command::NewTab),
+            &item("Open Location…", cmd, Code::KeyL, Command::FocusAddress),
+            &separator(),
+            &item("Close Tab", cmd, Code::KeyW, Command::CloseActiveTab),
+            &separator(),
+            &item("Print…", cmd, Code::KeyP, Command::Print),
+        ],
+    )?;
+    let edit = Submenu::with_items(
+        "Edit",
+        true,
+        &[
+            &PredefinedMenuItem::undo(None),
+            &PredefinedMenuItem::redo(None),
+            &separator(),
+            &PredefinedMenuItem::cut(None),
+            &PredefinedMenuItem::copy(None),
+            &PredefinedMenuItem::paste(None),
+            &PredefinedMenuItem::select_all(None),
+        ],
+    )?;
+    let view = Submenu::with_items(
+        "View",
+        true,
+        &[
+            &item("Reload Page", cmd, Code::KeyR, Command::Reload),
+            &separator(),
+            &item("Actual Size", cmd, Code::Digit0, Command::ZoomReset),
+            &item("Zoom In", cmd, Code::Equal, Command::ZoomIn),
+            &item("Zoom Out", cmd, Code::Minus, Command::ZoomOut),
+            &separator(),
+            &item(
+                "Toggle Full Screen",
+                cmd | Modifiers::CONTROL,
+                Code::KeyF,
+                Command::ToggleFullscreen,
+            ),
+        ],
+    )?;
+    let history = Submenu::with_items(
+        "History",
+        true,
+        &[
+            &item("Back", cmd, Code::BracketLeft, Command::Back),
+            &item("Forward", cmd, Code::BracketRight, Command::Forward),
+        ],
+    )?;
+    let window = Submenu::with_items(
+        "Window",
+        true,
+        &[
+            &PredefinedMenuItem::minimize(None),
+            &separator(),
+            &item("Next Tab", Modifiers::CONTROL, Code::Tab, Command::NextTab),
+            &item(
+                "Previous Tab",
+                Modifiers::CONTROL | Modifiers::SHIFT,
+                Code::Tab,
+                Command::PreviousTab,
+            ),
+            &separator(),
+        ],
+    )?;
+    let digits = [
+        Code::Digit1,
+        Code::Digit2,
+        Code::Digit3,
+        Code::Digit4,
+        Code::Digit5,
+        Code::Digit6,
+        Code::Digit7,
+        Code::Digit8,
+    ];
+    for (index, code) in digits.into_iter().enumerate() {
+        let text = format!("Go to Tab {}", index + 1);
+        window.append(&item(&text, cmd, code, Command::SelectTabAt(index)))?;
+    }
+    window.append(&item("Go to Last Tab", cmd, Code::Digit9, Command::SelectLastTab))?;
+
+    Menu::with_items(&[&app, &file, &edit, &view, &history, &window])
+}
+
+pub fn popup_response(tab: &WebView) -> NewWindowResponse {
+    NewWindowResponse::Create { webview: Retained::into_super(tab.webview()) }
+}
+
+/// Objects that WebKit only refers to weakly. They must live as long as the tab.
+pub struct Hooks {
+    _observer: Retained<Observer>,
+    _navigation: Retained<NavigationDelegate>,
+    _ui: Retained<UiDelegate>,
+}
+
+pub fn attach_tab(
+    tab: &WebView,
+    id: TabId,
+    proxy: &EventLoopProxy<UserEvent>,
+) -> wry::Result<Hooks> {
+    let mtm = MainThreadMarker::new().ok_or(wry::Error::NotMainThread)?;
+    let webview: Retained<WKWebView> = Retained::into_super(tab.webview());
+    unsafe {
+        // Blocks popups the user did not click for.
+        webview.configuration().preferences().setJavaScriptCanOpenWindowsAutomatically(false);
+
+        let navigation = webview.navigationDelegate().expect("wry sets a navigation delegate");
+        let navigation = NavigationDelegate::new(mtm, navigation);
+        webview.setNavigationDelegate(Some(ProtocolObject::from_ref(&*navigation)));
+        let ui = webview.UIDelegate().expect("wry sets a UI delegate");
+        let ui = UiDelegate::new(mtm, ui, id, proxy.clone());
+        webview.setUIDelegate(Some(ProtocolObject::from_ref(&*ui)));
+        let observer = Observer::new(mtm, webview, id, proxy.clone());
+        Ok(Hooks { _observer: observer, _navigation: navigation, _ui: ui })
+    }
+}
+
+pub fn stop(tab: &WebView) -> wry::Result<()> {
+    unsafe { tab.webview().stopLoading() };
+    Ok(())
+}
+
+struct ObserverIvars {
+    webview: Retained<WKWebView>,
+    id: TabId,
+    proxy: EventLoopProxy<UserEvent>,
+}
+
+define_class!(
+    /// Reports changes of the address, history and loading state.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = ObserverIvars]
+    struct Observer;
+
+    unsafe impl NSObjectProtocol for Observer {}
+
+    impl Observer {
+        #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
+        fn observe(
+            &self,
+            key: Option<&NSString>,
+            _object: Option<&AnyObject>,
+            _change: Option<&NSDictionary<NSString, AnyObject>>,
+            _context: *mut c_void,
+        ) {
+            let ObserverIvars { webview, id, proxy } = self.ivars();
+            let event = if key.is_some_and(|key| key.isEqualToString(ns_string!("loading"))) {
+                UserEvent::Loading(*id, unsafe { webview.isLoading() })
+            } else {
+                UserEvent::Changed(*id)
+            };
+            let _ = proxy.send_event(event);
+        }
+    }
+);
+
+impl Observer {
+    fn new(
+        mtm: MainThreadMarker,
+        webview: Retained<WKWebView>,
+        id: TabId,
+        proxy: EventLoopProxy<UserEvent>,
+    ) -> Retained<Self> {
+        let observer = Self::alloc(mtm).set_ivars(ObserverIvars { webview, id, proxy });
+        let observer: Retained<Self> = unsafe { msg_send![super(observer), init] };
+        for key in OBSERVED {
+            unsafe {
+                observer.ivars().webview.addObserver_forKeyPath_options_context(
+                    &observer,
+                    &NSString::from_str(key),
+                    NSKeyValueObservingOptions::New,
+                    ptr::null_mut(),
+                );
+            }
+        }
+        observer
+    }
+}
+
+impl Drop for Observer {
+    fn drop(&mut self) {
+        for key in OBSERVED {
+            unsafe {
+                self.ivars().webview.removeObserver_forKeyPath(self, &NSString::from_str(key));
+            }
+        }
+    }
+}
+
+type InnerNavigationDelegate = Retained<ProtocolObject<dyn WKNavigationDelegate>>;
+
+define_class!(
+    /// Shows an error when a page fails, which WebKit leaves blank. The rest goes to wry's delegate.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = InnerNavigationDelegate]
+    struct NavigationDelegate;
+
+    unsafe impl NSObjectProtocol for NavigationDelegate {}
+
+    impl NavigationDelegate {
+        #[unsafe(method(respondsToSelector:))]
+        fn responds_to_selector(&self, selector: Sel) -> bool {
+            let own: bool = unsafe { msg_send![super(self), respondsToSelector: selector] };
+            own || self.ivars().respondsToSelector(selector)
+        }
+
+        #[unsafe(method(forwardingTargetForSelector:))]
+        fn forwarding_target(&self, _selector: Sel) -> *const AnyObject {
+            Retained::as_ptr(self.ivars()).cast()
+        }
+    }
+
+    unsafe impl WKNavigationDelegate for NavigationDelegate {
+        #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
+        fn failed(&self, webview: &WKWebView, _navigation: Option<&WKNavigation>, error: &NSError) {
+            // Pages also "fail" when the user stops them or when they turn into a download.
+            let network = error.domain().isEqualToString(unsafe { NSURLErrorDomain });
+            if !network || error.code() == NSURLErrorCancelled {
+                return;
+            }
+            let address = error
+                .userInfo()
+                .objectForKey(unsafe { NSURLErrorFailingURLErrorKey })
+                .and_then(|url| url.downcast::<NSURL>().ok());
+            if let Some(address) = address {
+                show_page_error(webview, &address, &error.localizedDescription().to_string());
+            }
+        }
+
+        #[unsafe(method(webViewWebContentProcessDidTerminate:))]
+        fn crashed(&self, webview: &WKWebView) {
+            if let Some(address) = unsafe { webview.URL() } {
+                show_page_error(webview, &address, "The page crashed.");
+            }
+        }
+    }
+);
+
+impl NavigationDelegate {
+    fn new(mtm: MainThreadMarker, inner: InnerNavigationDelegate) -> Retained<Self> {
+        let delegate = Self::alloc(mtm).set_ivars(inner);
+        unsafe { msg_send![super(delegate), init] }
+    }
+}
+
+/// Keeps the address, so that reloading tries it again.
+fn show_page_error(webview: &WKWebView, address: &NSURL, reason: &str) {
+    let host = address.host().map(|host| host.to_string()).unwrap_or_default();
+    let escape = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;");
+    let html = include_str!("error.html")
+        .replace("{host}", &escape(&host))
+        .replace("{reason}", &escape(reason));
+    let request = NSURLRequest::requestWithURL(address);
+    unsafe {
+        webview.loadSimulatedRequest_responseHTMLString(&request, &NSString::from_str(&html))
+    };
+}
+
+struct UiDelegateIvars {
+    inner: Retained<ProtocolObject<dyn WKUIDelegate>>,
+    id: TabId,
+    proxy: EventLoopProxy<UserEvent>,
+}
+
+define_class!(
+    /// Shows JavaScript dialogs, which wry leaves out. The rest goes to wry's delegate.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = UiDelegateIvars]
+    struct UiDelegate;
+
+    unsafe impl NSObjectProtocol for UiDelegate {}
+
+    impl UiDelegate {
+        #[unsafe(method(respondsToSelector:))]
+        fn responds_to_selector(&self, selector: Sel) -> bool {
+            let own: bool = unsafe { msg_send![super(self), respondsToSelector: selector] };
+            own || self.ivars().inner.respondsToSelector(selector)
+        }
+
+        #[unsafe(method(forwardingTargetForSelector:))]
+        fn forwarding_target(&self, _selector: Sel) -> *const AnyObject {
+            Retained::as_ptr(&self.ivars().inner).cast()
+        }
+    }
+
+    unsafe impl WKUIDelegate for UiDelegate {
+        #[unsafe(method(webViewDidClose:))]
+        fn closed(&self, _webview: &WKWebView) {
+            let _ = self.ivars().proxy.send_event(UserEvent::Closed(self.ivars().id));
+        }
+
+        #[unsafe(method(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn alert(
+            &self,
+            _webview: &WKWebView,
+            message: &NSString,
+            frame: &WKFrameInfo,
+            done: &Block<dyn Fn()>,
+        ) {
+            dialog(self.mtm(), frame, message, false).runModal();
+            done.call(());
+        }
+
+        #[unsafe(method(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn confirm(
+            &self,
+            _webview: &WKWebView,
+            message: &NSString,
+            frame: &WKFrameInfo,
+            done: &Block<dyn Fn(Bool)>,
+        ) {
+            let answer = dialog(self.mtm(), frame, message, true).runModal();
+            done.call((Bool::new(answer == NSAlertFirstButtonReturn),));
+        }
+
+        #[unsafe(method(webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:))]
+        fn prompt(
+            &self,
+            _webview: &WKWebView,
+            message: &NSString,
+            default: Option<&NSString>,
+            frame: &WKFrameInfo,
+            done: &Block<dyn Fn(*mut NSString)>,
+        ) {
+            let mtm = self.mtm();
+            let dialog = dialog(mtm, frame, message, true);
+            let field = NSTextField::initWithFrame(
+                NSTextField::alloc(mtm),
+                NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(280.0, 24.0)),
+            );
+            field.setStringValue(default.unwrap_or(ns_string!("")));
+            dialog.setAccessoryView(Some(&field));
+            dialog.window().setInitialFirstResponder(Some(&field));
+            if dialog.runModal() == NSAlertFirstButtonReturn {
+                done.call((Retained::as_ptr(&field.stringValue()).cast_mut(),));
+            } else {
+                done.call((ptr::null_mut(),));
+            }
+        }
+    }
+);
+
+impl UiDelegate {
+    fn new(
+        mtm: MainThreadMarker,
+        inner: Retained<ProtocolObject<dyn WKUIDelegate>>,
+        id: TabId,
+        proxy: EventLoopProxy<UserEvent>,
+    ) -> Retained<Self> {
+        let delegate = Self::alloc(mtm).set_ivars(UiDelegateIvars { inner, id, proxy });
+        unsafe { msg_send![super(delegate), init] }
+    }
+}
+
+/// Names the site, so that a page cannot pass its dialog off as one of Ferrium's.
+fn dialog(
+    mtm: MainThreadMarker,
+    frame: &WKFrameInfo,
+    message: &NSString,
+    can_cancel: bool,
+) -> Retained<NSAlert> {
+    let host = unsafe { frame.securityOrigin().host() }.to_string();
+    let site = if host.is_empty() { "This page" } else { &host };
+    let dialog = NSAlert::new(mtm);
+    dialog.setMessageText(&NSString::from_str(&format!("{site} says")));
+    dialog.setInformativeText(message);
+    dialog.addButtonWithTitle(ns_string!("OK"));
+    if can_cancel {
+        dialog.addButtonWithTitle(ns_string!("Cancel"));
+    }
+    dialog
+}

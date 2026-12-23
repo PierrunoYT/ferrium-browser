@@ -1,0 +1,275 @@
+// Copyright (C) 2026 PierrunoYT
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Additional permission under GPLv3 section 7: see LICENSE-EXCEPTION.md.
+
+//! WebKitGTK, and the parts of it that wry does not expose.
+
+use std::{cell::Cell, env, error::Error, path::PathBuf, rc::Rc};
+
+use gtk::{gdk, glib::Propagation, prelude::*};
+use tao::{
+    event_loop::{EventLoop, EventLoopProxy},
+    platform::unix::WindowExtUnix,
+    window::{Icon, Window, WindowBuilder},
+};
+use webkit2gtk::{
+    GeolocationPermissionRequest, NotificationPermissionRequest, PermissionRequest,
+    PermissionRequestExt, PolicyDecisionExt, PolicyDecisionType, ResponsePolicyDecision,
+    ResponsePolicyDecisionExt, URIResponseExt, UserMediaPermissionRequest,
+    UserMediaPermissionRequestExt, WebViewExt,
+};
+use wry::{
+    NewWindowOpener, NewWindowResponse, WebView, WebViewBuilder, WebViewBuilderExtUnix,
+    WebViewExtUnix,
+};
+
+use super::shortcuts::{Key, Modifiers, shortcut};
+use crate::{SHELL_HEIGHT, TabId, UserEvent};
+
+pub const START_HINT: &str = "It needs WebKitGTK 4.1.";
+const ICON: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/icon.rgba"));
+const ICON_SIZE: u32 = 128;
+
+pub type Opener = NewWindowOpener;
+
+/// Nothing has to be kept alive with a tab.
+pub struct Hooks;
+
+pub fn show_error(message: &str) {
+    eprintln!("{message}");
+    if gtk::is_initialized() {
+        let dialog = gtk::MessageDialog::new(
+            None::<&gtk::Window>,
+            gtk::DialogFlags::MODAL,
+            gtk::MessageType::Error,
+            gtk::ButtonsType::Close,
+            message,
+        );
+        dialog.run();
+        dialog.close();
+    }
+}
+
+pub fn data_dir() -> Option<PathBuf> {
+    let base = env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|path| path.is_absolute());
+    let base = base.or_else(|| Some(env::home_dir()?.join(".local/share")))?;
+    Some(base.join("ferrium"))
+}
+
+pub fn with_icon(
+    builder: WindowBuilder,
+    _event_loop: &EventLoop<UserEvent>,
+) -> Result<WindowBuilder, Box<dyn Error>> {
+    Ok(builder.with_window_icon(Some(Icon::from_rgba(ICON.to_vec(), ICON_SIZE, ICON_SIZE)?)))
+}
+
+/// The containers for the toolbar and the pages, one above the other.
+pub struct Host {
+    shell: gtk::Box,
+    pages: gtk::Box,
+}
+
+impl Host {
+    pub fn new(
+        window: &Window,
+        proxy: &EventLoopProxy<UserEvent>,
+        _shell_focused: &Rc<Cell<bool>>,
+    ) -> Result<Self, Box<dyn Error>> {
+        let content = window.default_vbox().ok_or("the window has no container")?;
+        let shell = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        shell.set_size_request(-1, SHELL_HEIGHT as i32);
+        let pages = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        content.pack_start(&shell, false, false, 0);
+        content.pack_start(&pages, true, true, 0);
+        shell.show();
+        pages.show();
+
+        // The window sees keys before the webview that has the keyboard.
+        let proxy = proxy.clone();
+        window.gtk_window().connect_key_press_event(move |_, event| {
+            let state = event.state();
+            let modifiers = Modifiers {
+                ctrl: state.contains(gdk::ModifierType::CONTROL_MASK),
+                shift: state.contains(gdk::ModifierType::SHIFT_MASK),
+                alt: state.contains(gdk::ModifierType::MOD1_MASK),
+            };
+            match key(event.keyval()).and_then(|key| shortcut(key, modifiers)) {
+                Some(command) => {
+                    let _ = proxy.send_event(UserEvent::Command(command));
+                    Propagation::Stop
+                }
+                None => Propagation::Proceed,
+            }
+        });
+        Ok(Self { shell, pages })
+    }
+
+    pub fn build_shell(&self, _window: &Window, builder: WebViewBuilder) -> wry::Result<WebView> {
+        builder.build_gtk(&self.shell)
+    }
+
+    pub fn build_tab(
+        &self,
+        _window: &Window,
+        _shell: &WebView,
+        mut builder: WebViewBuilder,
+        opener: Option<Opener>,
+    ) -> wry::Result<WebView> {
+        if let Some(opener) = opener {
+            builder = builder.with_related_view(opener.webview);
+        }
+        builder.build_gtk(&self.pages)
+    }
+}
+
+pub fn popup_response(tab: &WebView) -> NewWindowResponse {
+    NewWindowResponse::Create { webview: tab.webview() }
+}
+
+/// GTK sizes the webviews itself; only the space of the toolbar has to go when it is hidden.
+pub fn layout(
+    _window: &Window,
+    shell: &WebView,
+    _page: &WebView,
+    shell_visible: bool,
+) -> wry::Result<()> {
+    if let Some(container) = shell.webview().parent() {
+        container.set_visible(shell_visible);
+    }
+    Ok(())
+}
+
+fn key(key: gdk::keys::Key) -> Option<Key> {
+    use gdk::keys::constants as keys;
+
+    Some(match key {
+        // Shift+Tab arrives as its own key.
+        keys::Tab | keys::KP_Tab | keys::ISO_Left_Tab => Key::Tab,
+        keys::Left => Key::Left,
+        keys::Right => Key::Right,
+        keys::Page_Up | keys::KP_Page_Up => Key::PageUp,
+        keys::Page_Down | keys::KP_Page_Down => Key::PageDown,
+        keys::F4 => Key::Function(4),
+        keys::F5 => Key::Function(5),
+        keys::F6 => Key::Function(6),
+        keys::F11 => Key::Function(11),
+        key => Key::Char(key.to_unicode()?.to_ascii_lowercase()),
+    })
+}
+
+pub fn attach_tab(
+    tab: &WebView,
+    id: TabId,
+    proxy: &EventLoopProxy<UserEvent>,
+) -> wry::Result<Hooks> {
+    let webview = tab.webview();
+    let sender = |event: fn(TabId) -> UserEvent| {
+        let proxy = proxy.clone();
+        move || {
+            let _ = proxy.send_event(event(id));
+        }
+    };
+
+    let events = proxy.clone();
+    webview.connect_is_loading_notify(move |webview| {
+        let _ = events.send_event(UserEvent::Loading(id, webview.is_loading()));
+    });
+    // Also covers in-page navigation, which never fires a page load.
+    let changed = sender(UserEvent::Changed);
+    webview.connect_uri_notify(move |_| changed());
+    if let Some(history) = webview.back_forward_list() {
+        let changed = sender(UserEvent::Changed);
+        // The bindings have no method for this signal.
+        history.connect_local("changed", false, move |_| {
+            changed();
+            None
+        });
+    }
+    let closed = sender(UserEvent::Closed);
+    webview.connect_close(move |_| closed());
+
+    // Returning `false` lets WebKitGTK go on and make the window fullscreen.
+    let entered = sender(|id| UserEvent::Fullscreen(id, true));
+    webview.connect_enter_fullscreen(move |_| {
+        entered();
+        false
+    });
+    let left = sender(|id| UserEvent::Fullscreen(id, false));
+    webview.connect_leave_fullscreen(move |_| {
+        left();
+        false
+    });
+
+    // WebKitGTK ignores files it cannot show unless told to download them.
+    webview.connect_decide_policy(|_, decision, kind| {
+        if kind != PolicyDecisionType::Response {
+            return false;
+        }
+        let Some(response) = decision.downcast_ref::<ResponsePolicyDecision>() else {
+            return false;
+        };
+        let download = !response.is_mime_type_supported()
+            || response.response().is_some_and(|response| is_attachment(&response));
+        if download {
+            decision.download();
+        }
+        download
+    });
+    // WebKitGTK denies every request unless told otherwise.
+    webview.connect_permission_request(ask_permission);
+    Ok(Hooks)
+}
+
+fn is_attachment(response: &webkit2gtk::URIResponse) -> bool {
+    response
+        .http_headers()
+        .and_then(|headers| headers.one("Content-Disposition"))
+        .is_some_and(|value| value.trim_start().to_ascii_lowercase().starts_with("attachment"))
+}
+
+fn ask_permission(webview: &webkit2gtk::WebView, request: &PermissionRequest) -> bool {
+    let wanted = if let Some(media) = request.downcast_ref::<UserMediaPermissionRequest>() {
+        match (media.is_for_audio_device(), media.is_for_video_device()) {
+            (true, true) => "use your camera and microphone",
+            (true, false) => "use your microphone",
+            (false, true) => "use your camera",
+            (false, false) => "see your screen",
+        }
+    } else if request.is::<GeolocationPermissionRequest>() {
+        "know your location"
+    } else if request.is::<NotificationPermissionRequest>() {
+        "show notifications"
+    } else {
+        return false;
+    };
+
+    let address = webview.uri().and_then(|uri| url::Url::parse(&uri).ok());
+    let site = address.as_ref().and_then(|url| url.host_str()).unwrap_or("This page");
+    let parent = webview.toplevel().and_then(|window| window.downcast::<gtk::Window>().ok());
+    let dialog = gtk::MessageDialog::new(
+        parent.as_ref(),
+        gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
+        gtk::MessageType::Question,
+        gtk::ButtonsType::None,
+        &format!("{site} wants to {wanted}."),
+    );
+    dialog.add_button("Block", gtk::ResponseType::Reject);
+    dialog.add_button("Allow", gtk::ResponseType::Accept);
+    dialog.set_default_response(gtk::ResponseType::Reject);
+    let request = request.clone();
+    dialog.connect_response(move |dialog, response| {
+        if response == gtk::ResponseType::Accept {
+            request.allow();
+        } else {
+            request.deny();
+        }
+        dialog.close();
+    });
+    dialog.show();
+    true
+}
+
+pub fn stop(tab: &WebView) -> wry::Result<()> {
+    tab.webview().stop_loading();
+    Ok(())
+}

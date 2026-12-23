@@ -1,0 +1,279 @@
+// Copyright (C) 2026 PierrunoYT
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Additional permission under GPLv3 section 7: see LICENSE-EXCEPTION.md.
+
+//! WebView2, and the events of it that wry does not expose.
+
+use std::{cell::Cell, env, error::Error, path::PathBuf, rc::Rc};
+
+use tao::{
+    dpi::LogicalSize,
+    event_loop::{EventLoop, EventLoopProxy},
+    platform::windows::{IconExtWindows, WindowBuilderExtWindows},
+    window::{Icon, Window, WindowBuilder},
+};
+use webview2_com::{
+    AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler,
+    FocusChangedEventHandler, HistoryChangedEventHandler, Microsoft::Web::WebView2::Win32::*,
+    NavigationCompletedEventHandler, NavigationStartingEventHandler, NewWindowRequestedEventHandler,
+    SourceChangedEventHandler, WindowCloseRequestedEventHandler,
+};
+use windows::{
+    Win32::UI::{
+        Input::KeyboardAndMouse::*,
+        WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW},
+    },
+    core::{BOOL, HSTRING, Interface, w},
+};
+use wry::{WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
+
+use super::{
+    bounds::{page_bounds, shell_bounds},
+    shortcuts::{Key, Modifiers, shortcut},
+};
+use crate::{TabId, UserEvent};
+
+pub const START_HINT: &str =
+    "It needs the Microsoft Edge WebView2 Runtime, which is included in Windows 11.";
+/// Replaces wry's defaults, which turn off SmartScreen and let every page autoplay sound.
+const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI";
+/// Resource number that `winresource` gives the icon embedded by `build.rs`.
+const ICON_RESOURCE: u16 = 1;
+
+/// Popups arrive as `UserEvent::NewWindow`, so tabs are never built for an opener here.
+pub enum Opener {}
+
+/// Nothing has to be kept alive with a tab.
+pub struct Hooks;
+
+/// A request for a popup. The opening page is blocked until it is completed.
+pub struct PopupRequest {
+    args: ICoreWebView2NewWindowRequestedEventArgs,
+    deferral: ICoreWebView2Deferral,
+}
+
+impl PopupRequest {
+    /// Hands the popup its tab, or fails it. The tab must not have loaded anything yet.
+    pub fn complete(self, tab: Option<&WebView>) -> wry::Result<()> {
+        unsafe {
+            let result = tab.map_or(Ok(()), |tab| self.args.SetNewWindow(&tab.webview()));
+            self.deferral.Complete()?;
+            Ok(result?)
+        }
+    }
+}
+
+pub fn show_error(message: &str) {
+    unsafe { MessageBoxW(None, &HSTRING::from(message), w!("Ferrium"), MB_OK | MB_ICONERROR) };
+}
+
+pub fn data_dir() -> Option<PathBuf> {
+    Some(PathBuf::from(env::var_os("LOCALAPPDATA")?).join("Ferrium"))
+}
+
+pub fn with_icon(
+    builder: WindowBuilder,
+    event_loop: &EventLoop<UserEvent>,
+) -> Result<WindowBuilder, Box<dyn Error>> {
+    let scale = event_loop.primary_monitor().map_or(1.0, |monitor| monitor.scale_factor());
+    let icon = |size: f64| {
+        Icon::from_resource(ICON_RESOURCE, Some(LogicalSize::new(size, size).to_physical(scale)))
+    };
+    Ok(builder.with_window_icon(Some(icon(16.0)?)).with_taskbar_icon(Some(icon(32.0)?)))
+}
+
+pub struct Host {
+    proxy: EventLoopProxy<UserEvent>,
+    shell_focused: Rc<Cell<bool>>,
+}
+
+impl Host {
+    pub fn new(
+        _window: &Window,
+        proxy: &EventLoopProxy<UserEvent>,
+        shell_focused: &Rc<Cell<bool>>,
+    ) -> Result<Self, Box<dyn Error>> {
+        Ok(Self { proxy: proxy.clone(), shell_focused: shell_focused.clone() })
+    }
+
+    pub fn build_shell(&self, window: &Window, builder: WebViewBuilder) -> wry::Result<WebView> {
+        let shell = builder
+            .with_additional_browser_args(BROWSER_ARGS)
+            .with_browser_accelerator_keys(false)
+            .with_bounds(shell_bounds(window))
+            .build_as_child(window)?;
+        self.attach_input(&shell.controller(), true)?;
+        Ok(shell)
+    }
+
+    pub fn build_tab(
+        &self,
+        window: &Window,
+        shell: &WebView,
+        builder: WebViewBuilder,
+        _opener: Option<Opener>,
+    ) -> wry::Result<WebView> {
+        let tab = builder
+            // Sharing the environment shares the cookies and lets popups reach their opener.
+            .with_environment(shell.environment())
+            .with_bounds(page_bounds(window, true))
+            .build_as_child(window)?;
+        self.attach_input(&tab.controller(), false)?;
+        Ok(tab)
+    }
+
+    /// Handles shortcuts whichever webview has the keyboard, and records whether it is the shell.
+    fn attach_input(
+        &self,
+        controller: &ICoreWebView2Controller,
+        is_shell: bool,
+    ) -> windows::core::Result<()> {
+        let proxy = self.proxy.clone();
+        let shell_focused = self.shell_focused.clone();
+        let mut token = 0;
+        unsafe {
+            controller.add_AcceleratorKeyPressed(
+                &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
+                    args.KeyEventKind(&mut kind)?;
+                    if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+                        && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
+                    {
+                        return Ok(());
+                    }
+                    let mut code = 0;
+                    args.VirtualKey(&mut code)?;
+                    let held = |key: VIRTUAL_KEY| GetKeyState(key.0.into()) < 0;
+                    let modifiers = Modifiers {
+                        ctrl: held(VK_CONTROL),
+                        shift: held(VK_SHIFT),
+                        alt: held(VK_MENU),
+                    };
+                    if let Some(command) =
+                        key(VIRTUAL_KEY(code as u16)).and_then(|key| shortcut(key, modifiers))
+                    {
+                        args.SetHandled(true)?;
+                        let _ = proxy.send_event(UserEvent::Command(command));
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+            controller.add_GotFocus(
+                &FocusChangedEventHandler::create(Box::new(move |_, _| {
+                    shell_focused.set(is_shell);
+                    Ok(())
+                })),
+                &mut token,
+            )
+        }
+    }
+}
+
+fn key(key: VIRTUAL_KEY) -> Option<Key> {
+    Some(match key {
+        VK_TAB => Key::Tab,
+        VK_LEFT => Key::Left,
+        VK_RIGHT => Key::Right,
+        VK_PRIOR => Key::PageUp,
+        VK_NEXT => Key::PageDown,
+        // Letters and digits have the code of their upper-case ASCII character.
+        VIRTUAL_KEY(code @ (0x30..=0x39 | 0x41..=0x5A)) => {
+            Key::Char(char::from(code as u8).to_ascii_lowercase())
+        }
+        VIRTUAL_KEY(code @ 0x70..=0x7B) => Key::Function((code - 0x6F) as u8),
+        _ => return None,
+    })
+}
+
+pub fn attach_tab(
+    tab: &WebView,
+    id: TabId,
+    proxy: &EventLoopProxy<UserEvent>,
+) -> wry::Result<Hooks> {
+    let webview = tab.webview();
+    let sender = |event: fn(TabId) -> UserEvent| {
+        let proxy = proxy.clone();
+        move || {
+            let _ = proxy.send_event(event(id));
+            Ok(())
+        }
+    };
+    let mut token = 0;
+    unsafe {
+        let settings = webview.Settings()?;
+        settings.SetIsStatusBarEnabled(true)?;
+        settings.cast::<ICoreWebView2Settings4>()?.SetIsPasswordAutosaveEnabled(true)?;
+
+        let started = sender(|id| UserEvent::Loading(id, true));
+        webview.add_NavigationStarting(
+            &NavigationStartingEventHandler::create(Box::new(move |_, _| started())),
+            &mut token,
+        )?;
+        let finished = sender(|id| UserEvent::Loading(id, false));
+        webview.add_NavigationCompleted(
+            &NavigationCompletedEventHandler::create(Box::new(move |_, _| finished())),
+            &mut token,
+        )?;
+        // Also covers in-page navigation, which never fires a page load.
+        let changed = sender(UserEvent::Changed);
+        webview.add_SourceChanged(
+            &SourceChangedEventHandler::create(Box::new(move |_, _| changed())),
+            &mut token,
+        )?;
+        let changed = sender(UserEvent::Changed);
+        webview.add_HistoryChanged(
+            &HistoryChangedEventHandler::create(Box::new(move |_, _| changed())),
+            &mut token,
+        )?;
+        let closed = sender(UserEvent::Closed);
+        webview.add_WindowCloseRequested(
+            &WindowCloseRequestedEventHandler::create(Box::new(move |_, _| closed())),
+            &mut token,
+        )?;
+
+        let events = proxy.clone();
+        webview.add_ContainsFullScreenElementChanged(
+            &ContainsFullScreenElementChangedEventHandler::create(Box::new(move |webview, _| {
+                let Some(webview) = webview else { return Ok(()) };
+                let mut fullscreen = BOOL::default();
+                webview.ContainsFullScreenElement(&mut fullscreen)?;
+                let _ = events.send_event(UserEvent::Fullscreen(id, fullscreen.as_bool()));
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        // wry's own handler runs first and blocks every popup. Popups the user asked for become
+        // tabs; the deferral keeps `window.opener` working, which sign-in popups rely on.
+        let events = proxy.clone();
+        webview.add_NewWindowRequested(
+            &NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut user_initiated = BOOL::default();
+                args.IsUserInitiated(&mut user_initiated)?;
+                if user_initiated.as_bool() {
+                    let deferral = args.GetDeferral()?;
+                    let request = PopupRequest { args, deferral };
+                    let _ = events.send_event(UserEvent::NewWindow(request));
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+    }
+    Ok(Hooks)
+}
+
+pub fn stop(tab: &WebView) -> wry::Result<()> {
+    Ok(unsafe { tab.webview().Stop() }?)
+}
+
+/// Keeps menus and autofill popups next to the page.
+pub fn window_moved(webviews: [&WebView; 2]) -> wry::Result<()> {
+    for webview in webviews {
+        unsafe { webview.controller().NotifyParentWindowPositionChanged() }?;
+    }
+    Ok(())
+}

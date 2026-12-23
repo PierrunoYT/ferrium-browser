@@ -4,6 +4,31 @@ Ferrium is a Windows web browser. The window, tabs and controls are Rust (`tao` 
 displayed by Microsoft Edge WebView2. The app is called Ferrium, the crate `ferrium-browser` and the
 executable `ferrium.exe`.
 
+## macOS and Linux port: in progress
+
+The code for macOS (WKWebView) and Linux (WebKitGTK 4.1) passes clippy, but **has never been run**. Do
+not claim support in the README before the list below has been checked on a real system.
+
+Linux needs `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libdbus-1-dev` and `pkg-config` (Debian/Ubuntu
+names, not verified).
+
+Check on each system:
+
+- The toolbar and the page are laid out correctly, also after resizing and on high-DPI screens
+- Tabs, address bar, back, forward, reload, stop, zoom and print
+- The address changes on in-page navigation (`history.pushState`)
+- A sign-in popup opens as a tab, can message `window.opener`, and `window.close()` closes it
+- Popups without a click are blocked
+- Shortcuts work with the keyboard in the page and in the toolbar; on macOS also copy and paste
+- Fullscreen videos and the fullscreen command
+- Downloads are saved to the Downloads folder and shown in the toolbar
+- Camera, microphone and location ask first. On macOS, `wry` grants camera and microphone by default
+- On macOS: `alert`, `confirm` and `prompt`, and the error page for a site that does not exist
+- Cookies survive a restart, and no process stays behind after closing
+
+Still to do: packages for both systems, their dependencies in `THIRD-PARTY-LICENSES.txt`, README and
+changelog. Finding text in a page is only built into WebView2. Remove this section when done.
+
 ## Commands
 
 ```sh
@@ -20,7 +45,7 @@ running: ask the user to close it, never end the process yourself.
 | File | Contents |
 |---|---|
 | `src/main.rs` | Window, tabs, `Command` and `UserEvent` handling |
-| `src/native.rs` | WebView2 events that `wry` does not expose: shortcuts, popups, fullscreen |
+| `src/platform/` | One module per system for what `wry` does not cover: shortcuts, popups, fullscreen |
 | `src/address.rs` | Deciding between an address and a search |
 | `src/shell.html` | Tab strip and toolbar |
 | `build.rs` | Renders `assets/logo.svg` to the icon embedded in `ferrium.exe` |
