@@ -17,7 +17,7 @@ use tao::{
     window::{Icon, Window, WindowBuilder},
 };
 use webkit2gtk::{
-    GeolocationPermissionRequest, NotificationPermissionRequest, PermissionRequest,
+    GeolocationPermissionRequest, LoadEvent, NotificationPermissionRequest, PermissionRequest,
     PermissionRequestExt, PolicyDecisionExt, PolicyDecisionType, ResponsePolicyDecision,
     ResponsePolicyDecisionExt, URIResponseExt, UserMediaPermissionRequest,
     UserMediaPermissionRequestExt, WebContextExt, WebViewExt,
@@ -223,8 +223,16 @@ pub fn attach_tab(
         let _ = events.send_event(UserEvent::Loading(id, webview.is_loading()));
     });
     // Also covers in-page navigation, which never fires a page load.
-    let changed = sender(UserEvent::Changed);
-    webview.connect_uri_notify(move |_| changed());
+    let reported = sender(UserEvent::AddressReported);
+    webview.connect_uri_notify(move |_| reported());
+    let events = proxy.clone();
+    webview.connect_load_changed(move |webview, event| {
+        if event == LoadEvent::Committed
+            && let Some(url) = webview.uri()
+        {
+            let _ = events.send_event(UserEvent::Committed(id, url.into()));
+        }
+    });
     if let Some(history) = webview.back_forward_list() {
         let changed = sender(UserEvent::Changed);
         // The bindings have no method for this signal.
@@ -316,6 +324,10 @@ fn ask_permission(webview: &webkit2gtk::WebView, request: &PermissionRequest) ->
     });
     dialog.show();
     true
+}
+
+pub fn is_loading(tab: &WebView) -> bool {
+    tab.webview().is_loading()
 }
 
 pub fn stop(tab: &WebView) -> wry::Result<()> {

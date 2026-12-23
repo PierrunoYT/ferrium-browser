@@ -18,6 +18,8 @@ Notable changes to Ferrium are listed here. The format follows
   forbids the sandbox; the README explains how to allow it.
 - On macOS, a page can no longer stay on screen under the address of another site. Before, the address bar
   changed as soon as a page started to load, so a page could open a site that never answers and pose as it.
+- On Linux, the address you typed leaves the address bar when the previous page stays and does something
+  else. Before, that page could remain under the typed address until the site answered.
 - On Windows, the address you typed stays in the address bar while the page loads. Before, the address of
   the previous page came back until the new site answered.
 - On Windows, leaving a fullscreen video no longer ends the fullscreen of the browser (F11).

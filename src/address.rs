@@ -25,7 +25,7 @@ pub fn is_address(input: &str) -> bool {
 }
 
 /// Whether both addresses belong to the same site. Files and `data:` pages never do.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(not(windows), test))]
 pub fn same_origin(a: &str, b: &str) -> bool {
     matches!((Url::parse(a), Url::parse(b)), (Ok(a), Ok(b)) if a.origin() == b.origin())
 }

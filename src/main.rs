@@ -78,11 +78,11 @@ enum UserEvent {
     /// A tab started to load this address.
     #[cfg(windows)]
     Navigating(TabId, String),
-    /// WKWebView reports another address, maybe of a page that has yet to answer.
-    #[cfg(target_os = "macos")]
+    /// WebKit reports another address, maybe of a page that has yet to answer.
+    #[cfg(not(windows))]
     AddressReported(TabId),
     /// The page at this address replaced the previous one.
-    #[cfg(target_os = "macos")]
+    #[cfg(not(windows))]
     Committed(TabId, String),
     /// A page entered or left fullscreen. WebKit handles this alone on macOS.
     #[cfg(not(target_os = "macos"))]
@@ -139,9 +139,9 @@ impl Tab {
     fn update_url(&mut self) {
         // Fails after a crash, and in WKWebView until a page starts loading.
         let Ok(url) = self.webview.url() else { return };
-        // While loading, WKWebView gives the address of the next page, with the previous one still on
+        // While loading, WebKit gives the address of the next page, with the previous one still on
         // screen. Only accept what that page could also show with `history.pushState`.
-        #[cfg(target_os = "macos")]
+        #[cfg(not(windows))]
         if platform::is_loading(&self.webview) && !address::same_origin(&url, &self.url) {
             return;
         }
@@ -398,13 +398,13 @@ impl App {
                     tab.loading = loading;
                     if !loading {
                         tab.pending = None;
-                        #[cfg(target_os = "macos")]
+                        #[cfg(not(windows))]
                         tab.update_url();
                     }
                     self.render()?;
                 }
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(not(windows))]
             UserEvent::AddressReported(id) => {
                 if let Some(index) = self.position(id) {
                     let tab = &mut self.tabs[index];
@@ -414,7 +414,7 @@ impl App {
                     self.render()?;
                 }
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(not(windows))]
             UserEvent::Committed(id, url) => {
                 if let Some(index) = self.position(id) {
                     let tab = &mut self.tabs[index];
