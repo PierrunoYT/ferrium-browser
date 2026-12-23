@@ -37,6 +37,7 @@ Ferrium is one of the open-source desktop apps from [Pierruno](https://pierruno.
 - **One box for addresses and searches.** Type an address to open it, or anything else to search
   DuckDuckGo. Local servers such as `localhost:3000` and files such as `C:\page.html` or
   `/home/me/page.html` work too.
+- **A start page of its own.** New tabs open a simple page with a search box, without loading a website.
 - **Sign-in popups that work.** Popups open as tabs and stay connected to the page that opened them.
   Popups you did not click for are blocked.
 - **Fullscreen.** For videos and for the whole browser.
@@ -136,7 +137,7 @@ erase them, close Ferrium and delete them.
 | macOS | `WebKit/dev.pierruno.ferrium`, `Caches/dev.pierruno.ferrium` and `HTTPStorages/dev.pierruno.ferrium.binarycookies` in `~/Library` |
 | Linux | `~/.local/share/ferrium` |
 
-Searches and the new tab page use DuckDuckGo. On Windows, SmartScreen, a Microsoft service, checks
+Searches use DuckDuckGo. The start page contacts nobody until you search. On Windows, SmartScreen, a Microsoft service, checks
 sites and downloads for known threats.
 
 ## Development
@@ -154,6 +155,7 @@ cargo test
 | `src/platform/` | What differs between Windows, macOS and Linux |
 | `src/address.rs` | Deciding between an address and a search |
 | `src/shell.html` | Tab strip and toolbar |
+| `src/start.html` | Start page |
 | `build.rs` | Turning `assets/logo.svg` into the app icon |
 | `installer/` | Windows installer, macOS disk image and Debian package |
 

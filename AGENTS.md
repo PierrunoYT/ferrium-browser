@@ -29,6 +29,7 @@ end the process yourself.
 | `src/platform/` | One module per system for what `wry` does not cover: shortcuts, popups, fullscreen |
 | `src/address.rs` | Deciding between an address and a search |
 | `src/shell.html` | Tab strip and toolbar |
+| `src/start.html` | Start page, loaded as a `data:` address |
 | `build.rs` | Renders `assets/logo.svg` to the icon of each system |
 | `installer/` | Windows installer, macOS disk image and Debian package |
 

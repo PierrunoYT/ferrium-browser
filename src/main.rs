@@ -14,6 +14,7 @@ use std::{
     cell::{Cell, RefCell},
     env,
     rc::Rc,
+    sync::LazyLock,
 };
 
 use serde::{Deserialize, Serialize};
@@ -25,7 +26,15 @@ use tao::{
 };
 use wry::{WebContext, WebView, WebViewBuilder};
 
-const HOME: &str = "https://duckduckgo.com/";
+/// The address of the start page, which contains the whole page. Unlike HTML loaded without an address,
+/// it can be reloaded and returned to. Everything special is escaped, so that the engines report the
+/// address unchanged.
+static START_PAGE: LazyLock<String> = LazyLock::new(|| {
+    let html = include_str!("start.html").replace("{logo}", include_str!("../assets/logo.svg"));
+    let html: String = url::form_urlencoded::byte_serialize(html.as_bytes()).collect();
+    // Only forms write a space as a plus.
+    format!("data:text/html;charset=utf-8,{}", html.replace('+', "%20"))
+});
 /// Height of the tab strip and toolbar in logical pixels; must match `body` in `shell.html`.
 const SHELL_HEIGHT: f64 = 82.0;
 const ZOOM_STEP: f64 = 1.1;
@@ -254,7 +263,7 @@ impl App {
             app.open_tab(Some(url))?;
         }
         if urls.is_empty() {
-            app.open_tab(Some(HOME))?;
+            app.open_tab(Some(&START_PAGE))?;
             app.focus_address()?;
         }
         Ok(app)
@@ -380,7 +389,7 @@ impl App {
                 }
             }
             Command::NewTab => {
-                self.open_tab(Some(HOME))?;
+                self.open_tab(Some(&START_PAGE))?;
                 self.focus_address()?;
             }
             Command::SelectTab(id) => {
@@ -491,8 +500,9 @@ impl App {
                 .map(|tab| ShellTab { id: tab.id, title: &tab.title, loading: tab.loading })
                 .collect(),
             active: tab.id,
-            // WKWebView has no address until a page starts loading, and fails instead.
-            url: tab.webview.url().unwrap_or_default(),
+            // WKWebView has no address until a page starts loading, and fails instead. The start page
+            // leaves the address bar empty.
+            url: tab.webview.url().ok().filter(|url| *url != *START_PAGE).unwrap_or_default(),
             can_go_back: tab.webview.can_go_back()?,
             can_go_forward: tab.webview.can_go_forward()?,
         };
@@ -566,4 +576,15 @@ fn main() {
             Err(error) => eprintln!("ferrium: {error}"),
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::START_PAGE;
+
+    #[test]
+    fn start_page_address_stays_unchanged() {
+        assert_eq!(url::Url::parse(&START_PAGE).unwrap().as_str(), *START_PAGE);
+        assert!(START_PAGE.contains("%3Csvg") && !START_PAGE.contains("%7Blogo%7D"));
+    }
 }

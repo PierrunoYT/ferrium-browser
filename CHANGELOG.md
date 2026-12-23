@@ -4,6 +4,13 @@ Notable changes to Ferrium are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- A start page with a search box, shown at startup and in new tabs. It is part of Ferrium, so it opens
+  without a connection. Before, new tabs loaded the DuckDuckGo website.
+
 ## [0.1.0] - 2026-12-23
 
 First version, for Windows, macOS and Linux.
