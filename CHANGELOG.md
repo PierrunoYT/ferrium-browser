@@ -16,6 +16,9 @@ Notable changes to Ferrium are listed here. The format follows
 - On Windows, the address you typed stays in the address bar while the page loads. Before, the address of
   the previous page came back until the new site answered.
 - On Windows, leaving a fullscreen video no longer ends the fullscreen of the browser (F11).
+- Screen readers can switch tabs. With the keyboard, the arrow keys move between the tabs and Enter opens
+  one.
+- Right-clicking the toolbar no longer opens the menu for web pages. The address bar keeps its menu.
 
 ## [0.1.0] - 2026-12-23
 

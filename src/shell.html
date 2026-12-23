@@ -118,6 +118,10 @@
       if (event.button === 1) event.preventDefault();
     };
     tab.onmouseup = event => { if (event.button === 1) send("closeTab", id); };
+    // Screen readers and the keyboard click without pressing the mouse button first.
+    tab.onclick = event => {
+      if (!close.contains(event.target) && id !== state.active) send("selectTab", id);
+    };
     tab.append(title, close);
     $("tabs").append(tab);
     tabs.set(id, tab);
@@ -142,6 +146,7 @@
       tab.firstChild.textContent = text;
       tab.title = text;
       tab.ariaSelected = String(id === next.active);
+      tab.tabIndex = id === next.active ? 0 : -1;
       tab.classList.toggle("loading", loading);
     }
     if (switched) tabs.get(next.active).scrollIntoView({ inline: "nearest" });
@@ -195,6 +200,18 @@
     }
   };
   $("tabs").onwheel = event => { $("tabs").scrollLeft += event.deltaY; };
+  $("tabs").onkeydown = event => {
+    const all = [...tabs.values()];
+    const index = all.indexOf(event.target);
+    if (index < 0) return;
+    const next = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: -1 }[event.key];
+    if (next !== undefined) all.at(next % all.length).focus();
+    else if (event.key === "Enter" || event.key === " ") event.target.click();
+    else return;
+    event.preventDefault();
+  };
+  // The menu is meant for web pages, but the address needs it for copy and paste.
+  oncontextmenu = event => { if (event.target !== address) event.preventDefault(); };
   ondragover = ondrop = event => {
     if (event.target !== address) event.preventDefault();
   };
