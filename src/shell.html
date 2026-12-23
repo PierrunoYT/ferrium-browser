@@ -126,6 +126,10 @@
 
   window.render = next => {
     const switched = state?.active !== next.active;
+    // Leave the field alone while the user is typing in it. Text left there while using the page goes
+    // when the page moves on, so that the field never shows another site's address.
+    const typing = state && document.activeElement === address && address.value !== shownUrl()
+      && (document.hasFocus() || next.url === state.url);
     state = next;
 
     const open = new Set(next.tabs.map(tab => tab.id));
@@ -153,8 +157,7 @@
     $("forward").disabled = !next.can_go_forward;
     $("insecure").hidden = !/^http:\/\/(?!(localhost|127\.0\.0\.1|\[::1\])([:/]|$))/.test(next.url);
 
-    // Leave the field alone while the user is typing in it.
-    if (switched || document.activeElement !== address) {
+    if (switched || (!typing && address.value !== shownUrl())) {
       showUrl();
       if (document.activeElement === address) address.select();
     }
