@@ -4,7 +4,7 @@
 
 use std::net::Ipv4Addr;
 
-use url::{Host, Url};
+use url::{Host, Position, Url};
 
 const SEARCH: &str = "https://duckduckgo.com/";
 
@@ -15,7 +15,31 @@ pub fn resolve(input: &str) -> Option<String> {
     if input.is_empty() {
         return None;
     }
-    Some(explicit_url(input).or_else(|| guessed_url(input)).unwrap_or_else(|| search(input)).into())
+    let url = explicit_url(input).or_else(|| guessed_url(input)).unwrap_or_else(|| search(input));
+    Some(if cfg!(target_os = "macos") { escape_strictly(&url) } else { url.into() })
+}
+
+/// Escapes what the URL standard tolerates but RFC 3986 does not, such as a stray `%`. Older versions of
+/// macOS reject such addresses, which wry answers with a panic.
+fn escape_strictly(url: &Url) -> String {
+    let mut escaped = url[..Position::BeforePath].to_owned();
+    let mut rest = &url[Position::BeforePath..];
+    let mut in_fragment = false;
+    while let Some(char) = rest.chars().next() {
+        let valid = match char {
+            '%' => rest.as_bytes().get(1..3).is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit)),
+            '#' => !std::mem::replace(&mut in_fragment, true),
+            _ => char.is_ascii_alphanumeric() || "-._~:/?@!$&'()*+,;=".contains(char),
+        };
+        let (current, next) = rest.split_at(char.len_utf8());
+        if valid {
+            escaped.push_str(current);
+        } else {
+            current.bytes().for_each(|byte| escaped.push_str(&format!("%{byte:02X}")));
+        }
+        rest = next;
+    }
+    escaped
 }
 
 /// Whether `resolve` opens this address rather than searching for it.
@@ -49,7 +73,11 @@ fn guessed_url(input: &str) -> Option<Url> {
     if !url.username().is_empty() || url.password().is_some() {
         return None;
     }
-    let has_port = url.port().is_some();
+    // `Url::port` leaves out port 80, as it is the default for HTTP.
+    let authority = input.split(['/', '\\', '?', '#']).next()?;
+    let has_port = authority
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()));
     let public = match url.host()? {
         Host::Ipv6(_) => false,
         // The parser also reads `3.14` and `42` as IPv4, so require all four parts.
@@ -82,7 +110,7 @@ fn search(query: &str) -> Url {
 
 #[cfg(test)]
 mod tests {
-    use super::{resolve, same_origin};
+    use super::{escape_strictly, resolve, same_origin};
 
     #[track_caller]
     fn check(input: &str, expected: &str) {
@@ -107,6 +135,25 @@ mod tests {
         check("127.0.0.1:8080", "http://127.0.0.1:8080/");
         check("[::1]:8080", "http://[::1]:8080/");
         check("nas:5000", "http://nas:5000/");
+        check("nas:80/a", "http://nas/a");
+        check("example.com:80/a?b:c", "http://example.com/a?b:c");
+        check("[::1]:80", "http://[::1]/");
+        check("example.com/a:80", "https://example.com/a:80");
+    }
+
+    #[test]
+    fn escapes_what_old_macos_rejects() {
+        #[track_caller]
+        fn check(input: &str, expected: &str) {
+            assert_eq!(escape_strictly(&url::Url::parse(input).unwrap()), expected, "input: {input}");
+        }
+        check("http://example.com/foo%", "http://example.com/foo%25");
+        check("http://example.com/%zz%2", "http://example.com/%25zz%252");
+        check("http://example.com/%20?a=%C3%A4#%41", "http://example.com/%20?a=%C3%A4#%41");
+        check("http://example.com/[a]|b?c={d}^e", "http://example.com/%5Ba%5D%7Cb?c=%7Bd%7D%5Ee");
+        check("http://example.com/#a#b", "http://example.com/#a%23b");
+        check("http://[::1]:8080/a?b=c&d=(e)", "http://[::1]:8080/a?b=c&d=(e)");
+        check("about:blank", "about:blank");
     }
 
     #[test]

@@ -24,6 +24,8 @@ Notable changes to Ferrium are listed here. The format follows
   the same address run at once.
 - On Linux, the address you typed leaves the address bar when the previous page stays and does something
   else. Before, that page could remain under the typed address until the site answered.
+- Addresses with port 80, such as `nas:80`, open instead of being searched or changed to HTTPS.
+- On older versions of macOS, Ferrium no longer crashes on addresses with a stray `%` or brackets.
 - On Windows, the address you typed stays in the address bar while the page loads. Before, the address of
   the previous page came back until the new site answered.
 - On Windows, leaving a fullscreen video no longer ends the fullscreen of the browser (F11).
