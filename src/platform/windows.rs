@@ -16,14 +16,14 @@ use webview2_com::{
     AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler,
     FocusChangedEventHandler, HistoryChangedEventHandler, Microsoft::Web::WebView2::Win32::*,
     NavigationCompletedEventHandler, NavigationStartingEventHandler, NewWindowRequestedEventHandler,
-    SourceChangedEventHandler, WindowCloseRequestedEventHandler,
+    SourceChangedEventHandler, WindowCloseRequestedEventHandler, take_pwstr,
 };
 use windows::{
     Win32::UI::{
         Input::KeyboardAndMouse::*,
         WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW},
     },
-    core::{BOOL, HSTRING, Interface, w},
+    core::{BOOL, HSTRING, Interface, PWSTR, w},
 };
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
 
@@ -209,14 +209,33 @@ pub fn attach_tab(
         settings.SetIsStatusBarEnabled(true)?;
         settings.cast::<ICoreWebView2Settings4>()?.SetIsPasswordAutosaveEnabled(true)?;
 
-        let started = sender(|id| UserEvent::Loading(id, true));
+        // A navigation that replaces another one starts before the other one completes.
+        let latest = Rc::new(Cell::new(None));
+        let started = latest.clone();
+        let events = proxy.clone();
         webview.add_NavigationStarting(
-            &NavigationStartingEventHandler::create(Box::new(move |_, _| started())),
+            &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut navigation = 0;
+                args.NavigationId(&mut navigation)?;
+                // Redirects start again with the same ID.
+                if started.replace(Some(navigation)) != Some(navigation) {
+                    let mut url = PWSTR::null();
+                    args.Uri(&mut url)?;
+                    let _ = events.send_event(UserEvent::Navigating(id, take_pwstr(url)));
+                }
+                Ok(())
+            })),
             &mut token,
         )?;
         let finished = sender(|id| UserEvent::Loading(id, false));
         webview.add_NavigationCompleted(
-            &NavigationCompletedEventHandler::create(Box::new(move |_, _| finished())),
+            &NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut navigation = 0;
+                args.NavigationId(&mut navigation)?;
+                if latest.get() == Some(navigation) { finished() } else { Ok(()) }
+            })),
             &mut token,
         )?;
         // Also covers in-page navigation, which never fires a page load.

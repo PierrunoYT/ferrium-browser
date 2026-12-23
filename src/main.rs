@@ -74,6 +74,9 @@ enum UserEvent {
     Changed(TabId),
     Title(TabId, String),
     Loading(TabId, bool),
+    /// A tab started to load this address.
+    #[cfg(windows)]
+    Navigating(TabId, String),
     /// A page entered or left fullscreen. WebKit handles this alone on macOS.
     #[cfg(not(target_os = "macos"))]
     Fullscreen(TabId, bool),
@@ -92,6 +95,9 @@ struct Tab {
     id: TabId,
     webview: WebView,
     title: String,
+    /// The address the user asked for, shown until the page replaces the previous one. It goes as soon
+    /// as the tab does anything else, so that a page cannot stay on screen under this address.
+    pending: Option<String>,
     loading: bool,
     zoom: f64,
     _hooks: platform::Hooks,
@@ -174,6 +180,7 @@ impl TabFactory {
             id,
             webview,
             title: String::new(),
+            pending: url.filter(|url| *url != *START_PAGE).map(Into::into),
             loading: url.is_some(),
             zoom: 1.0,
             _hooks: hooks,
@@ -324,8 +331,11 @@ impl App {
         match event {
             UserEvent::Command(command) => return self.run(command),
             UserEvent::Changed(id) => {
-                if self.tabs[self.active].id == id {
-                    self.render()?;
+                if let Some(index) = self.position(id) {
+                    self.tabs[index].pending = None;
+                    if index == self.active {
+                        self.render()?;
+                    }
                 }
             }
             UserEvent::Title(id, title) => {
@@ -336,7 +346,20 @@ impl App {
             }
             UserEvent::Loading(id, loading) => {
                 if let Some(index) = self.position(id) {
-                    self.tabs[index].loading = loading;
+                    let tab = &mut self.tabs[index];
+                    tab.loading = loading;
+                    if !loading {
+                        tab.pending = None;
+                    }
+                    self.render()?;
+                }
+            }
+            #[cfg(windows)]
+            UserEvent::Navigating(id, url) => {
+                if let Some(index) = self.position(id) {
+                    let tab = &mut self.tabs[index];
+                    tab.loading = true;
+                    tab.pending.take_if(|pending| *pending != url);
                     self.render()?;
                 }
             }
@@ -410,7 +433,9 @@ impl App {
             Command::Navigate(input) => {
                 if let Some(url) = address::resolve(&input) {
                     page.load_url(&url)?;
+                    self.tabs[self.active].pending = Some(url);
                     self.focus_page()?;
+                    self.render()?;
                 }
             }
             Command::Back => page.go_back()?,
@@ -502,7 +527,12 @@ impl App {
             active: tab.id,
             // WKWebView has no address until a page starts loading, and fails instead. The start page
             // leaves the address bar empty.
-            url: tab.webview.url().ok().filter(|url| *url != *START_PAGE).unwrap_or_default(),
+            url: tab
+                .pending
+                .clone()
+                .or_else(|| tab.webview.url().ok())
+                .filter(|url| *url != *START_PAGE)
+                .unwrap_or_default(),
             can_go_back: tab.webview.can_go_back()?,
             can_go_forward: tab.webview.can_go_forward()?,
         };

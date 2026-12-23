@@ -11,6 +11,11 @@ Notable changes to Ferrium are listed here. The format follows
 - A start page with a search box, shown at startup and in new tabs. It is part of Ferrium, so it opens
   without a connection. Before, new tabs loaded the DuckDuckGo website.
 
+### Fixed
+
+- On Windows, the address you typed stays in the address bar while the page loads. Before, the address of
+  the previous page came back until the new site answered.
+
 ## [0.1.0] - 2026-12-23
 
 First version, for Windows, macOS and Linux.
