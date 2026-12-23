@@ -5,7 +5,7 @@
 //! WKWebView, and the parts of it that wry does not expose.
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     error::Error,
     ffi::c_void,
     path::PathBuf,
@@ -24,7 +24,8 @@ use objc2::{
     runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject, Sel},
 };
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSTextField,
+    NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSApplication, NSEventType, NSTextField,
+    NSWindow, NSWorkspace,
 };
 use objc2_foundation::{
     NSDictionary, NSError, NSKeyValueObservingOptions, NSObjectNSKeyValueObserverRegistration,
@@ -82,22 +83,33 @@ pub struct Host {
     /// Removed from the menu bar when dropped.
     _menu: Menu,
     commands: RefCell<Vec<(MenuId, Command)>>,
+    shell_focused: Rc<Cell<bool>>,
+    focus: OnceCell<Retained<FocusObserver>>,
 }
 
 impl Host {
     pub fn new(
         _window: &Window,
         _proxy: &EventLoopProxy<UserEvent>,
-        _shell_focused: &Rc<Cell<bool>>,
+        shell_focused: &Rc<Cell<bool>>,
     ) -> Result<Self, Box<dyn Error>> {
         let mut commands = Vec::new();
         let menu = menu(&mut commands)?;
         menu.init_for_nsapp();
-        Ok(Self { _menu: menu, commands: RefCell::new(commands) })
+        Ok(Self {
+            _menu: menu,
+            commands: RefCell::new(commands),
+            shell_focused: shell_focused.clone(),
+            focus: OnceCell::new(),
+        })
     }
 
     pub fn build_shell(&self, window: &Window, builder: WebViewBuilder) -> wry::Result<WebView> {
-        builder.with_bounds(shell_bounds(window)).build_as_child(window)
+        let shell = builder.with_bounds(shell_bounds(window)).build_as_child(window)?;
+        let mtm = MainThreadMarker::new().ok_or(wry::Error::NotMainThread)?;
+        let webview: Retained<WKWebView> = Retained::into_super(shell.webview());
+        self.focus.get_or_init(|| FocusObserver::new(mtm, webview, self.shell_focused.clone()));
+        Ok(shell)
     }
 
     pub fn build_tab(
@@ -343,6 +355,89 @@ impl Drop for Observer {
             }
         }
     }
+}
+
+struct FocusObserverIvars {
+    window: Retained<NSWindow>,
+    shell: Retained<WKWebView>,
+    shell_focused: Rc<Cell<bool>>,
+}
+
+define_class!(
+    /// Records whether the toolbar has the keyboard, and keeps pages from taking it: WebKit gives
+    /// it to a new tab whose page focuses a field, even if the user is typing an address.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = FocusObserverIvars]
+    struct FocusObserver;
+
+    unsafe impl NSObjectProtocol for FocusObserver {}
+
+    impl FocusObserver {
+        #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
+        fn observe(
+            &self,
+            _key: Option<&NSString>,
+            _object: Option<&AnyObject>,
+            _change: Option<&NSDictionary<NSString, AnyObject>>,
+            _context: *mut c_void,
+        ) {
+            let FocusObserverIvars { window, shell, shell_focused } = self.ivars();
+            let focused = window.firstResponder().and_then(|view| view.downcast::<WKWebView>().ok());
+            let Some(focused) = focused else { return };
+            // Otherwise keys that the page ignores go to tao's view, which has macOS interpret them
+            // again. That types a control character for Home and End.
+            unsafe { focused.setNextResponder(Some(window)) };
+            if focused == *shell {
+                shell_focused.set(true);
+            } else if shell_focused.get() && !user_moves_focus(self.mtm()) {
+                window.makeFirstResponder(Some(shell));
+            } else {
+                shell_focused.set(false);
+            }
+        }
+    }
+);
+
+impl FocusObserver {
+    fn new(
+        mtm: MainThreadMarker,
+        shell: Retained<WKWebView>,
+        shell_focused: Rc<Cell<bool>>,
+    ) -> Retained<Self> {
+        let window = shell.window().expect("the toolbar is in the window");
+        let observer = Self::alloc(mtm).set_ivars(FocusObserverIvars { window, shell, shell_focused });
+        let observer: Retained<Self> = unsafe { msg_send![super(observer), init] };
+        unsafe {
+            observer.ivars().window.addObserver_forKeyPath_options_context(
+                &observer,
+                ns_string!("firstResponder"),
+                NSKeyValueObservingOptions::New,
+                ptr::null_mut(),
+            );
+        }
+        observer
+    }
+}
+
+impl Drop for FocusObserver {
+    fn drop(&mut self) {
+        unsafe {
+            self.ivars().window.removeObserver_forKeyPath(self, ns_string!("firstResponder"));
+        }
+    }
+}
+
+/// Whether the event being handled is a click. VoiceOver moves the focus without one.
+fn user_moves_focus(mtm: MainThreadMarker) -> bool {
+    let event = NSApplication::sharedApplication(mtm).currentEvent();
+    let clicked = event.is_some_and(|event| {
+        matches!(
+            event.r#type(),
+            NSEventType::LeftMouseDown | NSEventType::RightMouseDown | NSEventType::OtherMouseDown
+        )
+    });
+    clicked || NSWorkspace::sharedWorkspace().isVoiceOverEnabled()
 }
 
 type InnerNavigationDelegate = Retained<ProtocolObject<dyn WKNavigationDelegate>>;
