@@ -5,13 +5,15 @@
 <p align="center"><strong>A small, simple web browser for Windows, macOS and Linux.</strong></p>
 
 <p align="center">
+  <a href="https://github.com/PierrunoYT/ferrium-browser/releases/latest"><img src="https://img.shields.io/github/v/release/PierrunoYT/ferrium-browser" alt="Latest release"></a>
+  <a href="https://github.com/PierrunoYT/ferrium-browser/actions/workflows/ci.yml"><img src="https://github.com/PierrunoYT/ferrium-browser/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D4" alt="Platforms: Windows, macOS and Linux">
   <img src="https://img.shields.io/badge/made%20with-Rust-dea584?logo=rust" alt="Made with Rust">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-4c1" alt="License: GPL-3.0"></a>
 </p>
 
 <p align="center">
-  <a href="#build-and-run">Get started</a> ·
+  <a href="#install">Download</a> ·
   <a href="#features">Features</a> ·
   <a href="#keyboard-shortcuts">Shortcuts</a> ·
   <a href="CHANGELOG.md">Changelog</a>
@@ -56,8 +58,11 @@ text in a page works only on Windows so far, and websites cannot get your locati
 
 ## Install
 
-No release has been published yet. Until then, [build a package](#packages) or
-[run Ferrium from source](#build-and-run).
+| System | Download |
+| --- | --- |
+| Windows | [Ferrium-Setup.exe](https://github.com/PierrunoYT/ferrium-browser/releases/latest/download/Ferrium-Setup.exe) |
+| macOS | [Ferrium.dmg](https://github.com/PierrunoYT/ferrium-browser/releases/latest/download/Ferrium.dmg) |
+| Debian and Ubuntu | [ferrium.deb](https://github.com/PierrunoYT/ferrium-browser/releases/latest/download/ferrium.deb) |
 
 **Windows.** The installer, `Ferrium-Setup.exe`, installs Ferrium for your user without administrator rights. It adds
 a Start menu entry, an optional desktop shortcut and an uninstaller in **Settings → Apps**. It is not

@@ -4,7 +4,7 @@ Notable changes to Ferrium are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [0.1.0] - Unreleased
+## [0.1.0] - 2026-12-23
 
 First version, for Windows, macOS and Linux.
 
@@ -29,3 +29,5 @@ First version, for Windows, macOS and Linux.
 - For macOS, a disk image with an app for Apple silicon and Intel.
 - For Debian, Ubuntu and systems based on them, a `.deb` package.
 - A logo and app icon.
+
+[0.1.0]: https://github.com/PierrunoYT/ferrium-browser/releases/tag/v0.1.0
