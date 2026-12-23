@@ -1,14 +1,22 @@
-<!--
-  Copyright (C) 2026 PierrunoYT
-  SPDX-License-Identifier: GPL-3.0-or-later
--->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="Ferrium">
+<svg viewBox="0 0 1024 1024" width="1024" height="1024" xmlns="http://www.w3.org/2000/svg">
+  <title>Ferrium</title>
   <defs>
-    <linearGradient id="rust" gradientUnits="userSpaceOnUse" x1="70" y1="14" x2="186" y2="242">
-      <stop offset="0" stop-color="#e8793f"/>
-      <stop offset="1" stop-color="#a83508"/>
+    <linearGradient id="rust-gradient" x1="180" y1="170" x2="850" y2="880" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#F0834A" />
+      <stop offset="0.5" stop-color="#CC5423" />
+      <stop offset="1" stop-color="#A83508" />
     </linearGradient>
   </defs>
-  <path d="M128 28 214.600 78v100L128 228 41.400 178V78z" fill="url(#rust)" stroke="url(#rust)" stroke-width="28" stroke-linejoin="round"/>
-  <path d="M92 90a16 16 0 0 1 16-16h57a7 7 0 0 1 7 7v14a7 7 0 0 1-7 7h-45v18h33a7 7 0 0 1 7 7v12a7 7 0 0 1-7 7h-33v29a7 7 0 0 1-7 7H99a7 7 0 0 1-7-7z" fill="#fff"/>
+  <path id="hexagon" fill="url(#rust-gradient)" d="M456 52 Q512 20 568 52 L894 252 Q950 286 950 352 L950 672 Q950 738 894 772 L568 972 Q512 1004 456 972 L130 772 Q74 738 74 672 L74 352 Q74 286 130 252 Z" />
+  <g id="globe" fill="#FFFEFA" transform="translate(14 -17)">
+    <path d="M247 302 C307 242 391 201 483 188 C420 238 367 301 330 373 C291 354 260 329 247 302 Z" />
+    <path d="M380 397 C423 307 491 229 552 200 Q563 195 569 196 C597 202 617 208 629 225 C661 269 675 386 657 469 C562 462 462 436 380 397 Z" />
+    <path d="M687 249 C755 292 804 361 828 444 C806 460 763 471 714 471 C728 395 717 312 687 249 Z" />
+    <path d="M208 361 C233 391 264 413 300 432 C274 490 257 551 249 614 C208 591 176 561 158 537 Q156 534 157 525 C157 465 174 409 208 361 Z" />
+    <path d="M356 455 C440 497 543 525 644 532 C630 593 604 656 570 709 C477 702 382 678 307 638 C313 572 330 509 356 455 Z" />
+    <path d="M707 535 C760 533 807 525 839 509 C842 558 829 612 808 651 C782 691 717 710 640 711 C670 658 693 595 707 535 Z" />
+    <path d="M167 625 C191 648 218 667 248 681 C250 724 258 761 274 792 C219 750 182 693 167 625 Z" />
+    <path d="M305 702 C373 737 456 758 536 763 C494 817 447 860 416 865 Q410 867 402 864 C372 856 346 842 331 818 C312 789 304 747 305 702 Z" />
+    <path d="M606 767 C663 765 713 758 754 743 C690 823 595 872 492 870 C533 840 573 804 606 767 Z" />
+  </g>
 </svg>

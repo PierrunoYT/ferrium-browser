@@ -17,7 +17,8 @@ use tao::{
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy},
-    window::{Fullscreen, Window, WindowBuilder},
+    platform::windows::{IconExtWindows, WindowBuilderExtWindows},
+    window::{Fullscreen, Icon, Window, WindowBuilder},
 };
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Deferral, ICoreWebView2NewWindowRequestedEventArgs,
@@ -32,6 +33,9 @@ const HOME: &str = "https://duckduckgo.com/";
 const SHELL_HEIGHT: f64 = 82.0;
 /// Replaces wry's defaults, which turn off SmartScreen and let every page autoplay sound.
 const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI";
+
+/// Resource number that `winresource` gives the icon embedded by `build.rs`.
+const ICON_RESOURCE: u16 = 1;
 
 type TabId = u32;
 
@@ -109,8 +113,14 @@ struct App {
 
 impl App {
     fn new(event_loop: &EventLoop<UserEvent>) -> Result<Self, Box<dyn std::error::Error>> {
+        let scale = event_loop.primary_monitor().map_or(1.0, |monitor| monitor.scale_factor());
+        let icon = |size: f64| {
+            Icon::from_resource(ICON_RESOURCE, Some(LogicalSize::new(size, size).to_physical(scale)))
+        };
         let window = WindowBuilder::new()
             .with_title("Ferrium")
+            .with_window_icon(Some(icon(16.0)?))
+            .with_taskbar_icon(Some(icon(32.0)?))
             .with_inner_size(LogicalSize::new(1280.0, 800.0))
             .with_min_inner_size(LogicalSize::new(480.0, 320.0))
             .build(event_loop)?;

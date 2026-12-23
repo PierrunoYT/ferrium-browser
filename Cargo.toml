@@ -23,6 +23,11 @@ windows = { version = "0.62", features = [
 ] }
 wry = "0.58"
 
+[build-dependencies]
+ico = "0.6"
+resvg = { version = "0.51", default-features = false }
+winresource = "0.1"
+
 [profile.release]
 codegen-units = 1
 lto = true
