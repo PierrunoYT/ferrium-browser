@@ -1,0 +1,172 @@
+<!doctype html>
+<!--
+  Copyright (C) 2026 PierrunoYT
+  SPDX-License-Identifier: GPL-3.0-or-later
+  Additional permission under GPLv3 section 7: see LICENSE-EXCEPTION.md.
+-->
+<html lang="en">
+<meta charset="utf-8">
+<title>Ferrium</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --strip: light-dark(#e4ddd8, #1b1715);
+    --bar: light-dark(#fbf9f7, #2b2522);
+    --field: light-dark(#eee8e4, #1b1715);
+    --hover: light-dark(#0000001a, #ffffff1f);
+    --text: light-dark(#2b211c, #f3ebe6);
+    --muted: light-dark(#6d5d54, #b3a49b);
+    --accent: light-dark(#b7410e, #e8794a);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; height: 82px; overflow: hidden; user-select: none; cursor: default;
+    background: var(--bar); color: var(--text); font: 13px "Segoe UI", system-ui, sans-serif;
+  }
+  button {
+    flex: none; display: grid; place-items: center; width: 32px; height: 32px; padding: 0;
+    border: 0; border-radius: 6px; background: none; color: inherit; font: inherit;
+  }
+  button:hover:not(:disabled) { background: var(--hover); }
+  button:disabled { opacity: .35; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+
+  #strip { display: flex; align-items: end; height: 38px; padding: 0 6px; background: var(--strip); }
+  #tabs { display: flex; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+  .tab {
+    flex: 0 1 220px; display: flex; align-items: center; gap: 6px; min-width: 72px; height: 32px;
+    padding: 0 4px 0 12px; border-radius: 8px 8px 0 0; color: var(--muted);
+  }
+  .tab:hover { background: var(--hover); }
+  .tab[aria-selected=true] { background: var(--bar); color: var(--text); }
+  .tab span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tab button { width: 22px; height: 22px; }
+  .tab button svg { width: 12px; height: 12px; }
+  .tab.loading::before {
+    content: ""; flex: none; width: 12px; height: 12px; border-radius: 50%;
+    border: 2px solid var(--accent); border-top-color: transparent; animation: spin .8s linear infinite;
+  }
+  @keyframes spin { to { rotate: 1turn; } }
+  @media (prefers-reduced-motion: reduce) { .tab.loading::before { animation: none; } }
+
+  #bar { display: flex; align-items: center; gap: 4px; height: 44px; padding: 0 8px; }
+  #field {
+    flex: 1; display: flex; align-items: center; min-width: 0; height: 32px; margin-left: 4px;
+    border-radius: 16px; background: var(--field);
+  }
+  #field:focus-within { outline: 2px solid var(--accent); outline-offset: -1px; }
+  #insecure { padding-left: 14px; color: var(--accent); white-space: nowrap; }
+  #address {
+    flex: 1; min-width: 0; height: 100%; padding: 0 14px; border: 0; outline: 0;
+    background: none; color: inherit; font: 14px "Segoe UI", system-ui, sans-serif; user-select: text;
+  }
+</style>
+
+<div id="strip">
+  <div id="tabs" role="tablist" aria-label="Tabs"></div>
+  <button id="new" title="New tab (Ctrl+T)" aria-label="New tab"><svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg></button>
+</div>
+<div id="bar">
+  <button id="back" title="Back (Alt+Left)" aria-label="Back"><svg viewBox="0 0 16 16"><path d="M13 8H3m4.5-4.5L3 8l4.500 4.500"/></svg></button>
+  <button id="forward" title="Forward (Alt+Right)" aria-label="Forward"><svg viewBox="0 0 16 16"><path d="M3 8h10M8.500 3.500 13 8l-4.500 4.500"/></svg></button>
+  <button id="reload"><svg viewBox="0 0 16 16"><path/></svg></button>
+  <form id="field">
+    <span id="insecure" hidden>Not secure</span>
+    <input id="address" aria-label="Address" placeholder="Search or enter address" autocomplete="off" spellcheck="false">
+  </form>
+</div>
+
+<script>
+  const $ = id => document.getElementById(id);
+  const send = (type, value) => window.ipc.postMessage(JSON.stringify({ type, value }));
+  const address = $("address");
+  const tabs = new Map();
+  let state;
+
+  const shownUrl = () => state.url === "about:blank" ? "" : state.url;
+  const showUrl = () => { address.value = shownUrl(); };
+
+  function createTab(id) {
+    const tab = document.createElement("div");
+    tab.className = "tab";
+    tab.role = "tab";
+    const title = document.createElement("span");
+    const close = document.createElement("button");
+    close.title = "Close tab (Ctrl+W)";
+    close.ariaLabel = "Close tab";
+    close.innerHTML = '<svg viewBox="0 0 16 16"><path d="m3 3 10 10M13 3 3 13"/></svg>';
+    close.onclick = () => send("closeTab", id);
+    tab.onmousedown = event => {
+      if (event.button === 0 && !close.contains(event.target)) send("selectTab", id);
+      if (event.button === 1) event.preventDefault();
+    };
+    tab.onauxclick = event => { if (event.button === 1) send("closeTab", id); };
+    tab.append(title, close);
+    $("tabs").append(tab);
+    tabs.set(id, tab);
+    return tab;
+  }
+
+  window.render = next => {
+    const switched = state?.active !== next.active;
+    state = next;
+
+    const open = new Set(next.tabs.map(tab => tab.id));
+    for (const [id, tab] of tabs) {
+      if (!open.has(id)) { tab.remove(); tabs.delete(id); }
+    }
+    for (const { id, title, loading } of next.tabs) {
+      const tab = tabs.get(id) ?? createTab(id);
+      const text = title || "New tab";
+      tab.firstChild.textContent = text;
+      tab.title = text;
+      tab.ariaSelected = String(id === next.active);
+      tab.classList.toggle("loading", loading);
+    }
+    if (switched) tabs.get(next.active).scrollIntoView({ inline: "nearest" });
+
+    const loading = next.tabs.find(tab => tab.id === next.active).loading;
+    const reload = $("reload");
+    reload.dataset.command = loading ? "stop" : "reload";
+    reload.title = loading ? "Stop" : "Reload (F5)";
+    reload.ariaLabel = loading ? "Stop" : "Reload";
+    reload.querySelector("path").setAttribute("d",
+      loading ? "m4 4 8 8M12 4l-8 8" : "M13 8a5 5 0 1 1-1.500-3.500L13 6m0-3v3h-3");
+    $("back").disabled = !next.can_go_back;
+    $("forward").disabled = !next.can_go_forward;
+    $("insecure").hidden = !/^http:\/\/(?!(localhost|127\.0\.0\.1|\[::1\])([:/]|$))/.test(next.url);
+
+    // Leave the field alone while the user is typing in it.
+    if (switched || document.activeElement !== address) {
+      showUrl();
+      if (document.activeElement === address) address.select();
+    }
+  };
+
+  window.focusAddress = () => { address.focus(); address.select(); };
+
+  $("new").onclick = () => send("newTab");
+  $("back").onclick = () => send("back");
+  $("forward").onclick = () => send("forward");
+  $("reload").onclick = event => send(event.currentTarget.dataset.command);
+  $("field").onsubmit = event => {
+    event.preventDefault();
+    if (address.value.trim()) { send("navigate", address.value); address.blur(); }
+  };
+  address.onkeydown = event => { if (event.key === "Escape") { showUrl(); address.select(); } };
+  // A first click selects the whole address, as in other browsers.
+  address.onmousedown = event => {
+    if (event.button === 0 && document.activeElement !== address) {
+      event.preventDefault();
+      window.focusAddress();
+    }
+  };
+  $("tabs").onwheel = event => { $("tabs").scrollLeft += event.deltaY; };
+  ondragover = ondrop = event => {
+    if (event.target !== address) event.preventDefault();
+  };
+
+  send("ready");
+</script>
+</html>
