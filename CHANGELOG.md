@@ -20,6 +20,8 @@ Notable changes to Ferrium are listed here. The format follows
   changed as soon as a page started to load, so a page could open a site that never answers and pose as it.
 - On Linux, the question whether a website may use the camera, microphone or location names the page on
   screen. Before, a page could open another site that never answers and ask in its name.
+- On macOS, the message about a finished download no longer names the wrong file when two downloads from
+  the same address run at once.
 - On Linux, the address you typed leaves the address bar when the previous page stays and does something
   else. Before, that page could remain under the typed address until the site answered.
 - On Windows, the address you typed stays in the address bar while the page loads. Before, the address of

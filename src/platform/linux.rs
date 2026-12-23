@@ -31,7 +31,7 @@ use webkit2gtk::{
     UserMediaPermissionRequestExt, WebContextExt, WebViewExt,
 };
 use wry::{
-    NewWindowOpener, NewWindowResponse, WebContext, WebView, WebViewBuilder, WebViewBuilderExtUnix,
+    NewWindowOpener, NewWindowResponse, WebView, WebViewBuilder, WebViewBuilderExtUnix,
     WebViewExtUnix,
 };
 
@@ -77,7 +77,8 @@ pub fn with_icon(
 
 /// Runs pages in a sandbox, which WebKitGTK leaves off by default. That is only possible before the
 /// first page loads. wry only gives access to its context through a webview, so this makes an empty one.
-pub fn enable_sandbox(context: &mut WebContext) -> Result<(), Box<dyn Error>> {
+/// The first webview of a context also decides where all its downloads go, so that must be set in `builder`.
+pub fn enable_sandbox(builder: WebViewBuilder) -> Result<(), Box<dyn Error>> {
     // WebKitGTK ends the process when it cannot set up the sandbox, so try that first.
     if env::var_os("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS").is_none_or(|value| value != "1") {
         let test = Command::new("bwrap")
@@ -92,8 +93,7 @@ pub fn enable_sandbox(context: &mut WebContext) -> Result<(), Box<dyn Error>> {
             return Err(format!("The sandbox for websites does not work.\n{}", reason.trim()).into());
         }
     }
-    let webview = WebViewBuilder::new_with_web_context(context)
-        .build_gtk(&gtk::Box::new(gtk::Orientation::Vertical, 0))?;
+    let webview = builder.build_gtk(&gtk::Box::new(gtk::Orientation::Vertical, 0))?;
     webview.webview().context().ok_or("the webview has no context")?.set_sandbox_enabled(true);
     Ok(())
 }

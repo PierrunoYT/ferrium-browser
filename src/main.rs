@@ -226,7 +226,7 @@ fn with_downloads<'a>(
 ) -> WebViewBuilder<'a> {
     let proxy = proxy.clone();
     // On macOS, a finished download only comes with its URL.
-    let names = Rc::new(RefCell::new(Vec::new()));
+    let names = Rc::new(RefCell::new(Vec::<(String, String)>::new()));
     let started = names.clone();
     builder
         .with_download_started_handler(move |url, path| {
@@ -236,11 +236,24 @@ fn with_downloads<'a>(
             true
         })
         .with_download_completed_handler(move |url, _, success| {
-            let mut names = names.borrow_mut();
-            let index = names.iter().position(|(started, _)| *started == url);
-            let name = index.map_or_else(|| "file".into(), |index| names.remove(index).1);
+            let name = finished_download(&mut names.borrow_mut(), &url);
             let _ = proxy.send_event(UserEvent::Downloaded(success.then_some(name)));
         })
+}
+
+/// Removes a download from the running ones, given as URL and file name, and returns its name. Among
+/// several from the same URL nobody can tell which one finished, so those lose their names.
+fn finished_download(running: &mut Vec<(String, String)>, url: &str) -> String {
+    let Some(index) = running.iter().position(|(started, _)| started == url) else {
+        return "file".into();
+    };
+    let (_, name) = running.remove(index);
+    let mut others = running.iter_mut().filter(|(started, _)| started == url).peekable();
+    if others.peek().is_none() {
+        return name;
+    }
+    others.for_each(|(_, name)| *name = "file".into());
+    "file".into()
 }
 
 struct App {
@@ -270,10 +283,14 @@ impl App {
 
         let host = platform::Host::new(&window, &proxy, &shell_focused)?;
         let mut context = WebContext::new(platform::data_dir());
+        // WebKitGTK reports the downloads of all webviews of a context together.
         #[cfg(target_os = "linux")]
-        platform::enable_sandbox(&mut context)?;
+        platform::enable_sandbox(with_downloads(
+            WebViewBuilder::new_with_web_context(&mut context),
+            &proxy,
+        ))?;
         let commands = proxy.clone();
-        let mut shell = WebViewBuilder::new_with_web_context(&mut context)
+        let shell = WebViewBuilder::new_with_web_context(&mut context)
             .with_devtools(false)
             .with_autoplay(false)
             .with_html(SHELL_PAGE)
@@ -284,10 +301,6 @@ impl App {
                     let _ = commands.send_event(UserEvent::Command(command));
                 }
             });
-        if cfg!(target_os = "linux") {
-            // WebKitGTK reports the downloads of all webviews of a context together.
-            shell = with_downloads(shell, &proxy);
-        }
         let shell = host.build_shell(&window, shell)?;
 
         let mut app = Self {
@@ -715,7 +728,18 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::START_PAGE;
+    use super::{START_PAGE, finished_download};
+
+    #[test]
+    fn names_only_downloads_it_can_tell_apart() {
+        let entry = |url: &str, name: &str| (url.to_owned(), name.to_owned());
+        let mut running = vec![entry("a", "1.pdf"), entry("b", "2.pdf"), entry("a", "3.pdf")];
+        assert_eq!(finished_download(&mut running, "b"), "2.pdf");
+        assert_eq!(finished_download(&mut running, "a"), "file");
+        assert_eq!(finished_download(&mut running, "a"), "file");
+        assert!(running.is_empty());
+        assert_eq!(finished_download(&mut running, "a"), "file");
+    }
 
     #[test]
     fn start_page_address_stays_unchanged() {
