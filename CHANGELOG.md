@@ -20,3 +20,6 @@ First version, for Windows.
 - Cookies and site data are kept between restarts.
 - Light and dark appearance, following Windows.
 - Addresses passed on the command line open in tabs at startup.
+- An installer in English and German that needs no administrator rights and adds the WebView2 Runtime
+  if it is missing.
+- A logo and app icon.

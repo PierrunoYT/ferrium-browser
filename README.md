@@ -41,6 +41,17 @@ The browser is built as `target/release/ferrium.exe`. To open pages at startup, 
 ferrium.exe example.com https://www.rust-lang.org
 ```
 
+## Build the installer
+
+Install [Inno Setup 6](https://jrsoftware.org/isinfo.php), then run:
+
+```sh
+powershell -ExecutionPolicy Bypass -File installer/build.ps1
+```
+
+This creates `target/installer/Ferrium-Setup.exe`. It installs Ferrium for the current user without
+administrator rights, and also installs the WebView2 Runtime if it is missing.
+
 ## Keyboard shortcuts
 
 | Shortcut | Action |
@@ -59,7 +70,7 @@ ferrium.exe example.com https://www.rust-lang.org
 ## Your data
 
 Cookies, cache and other browsing data are stored in `%LOCALAPPDATA%\Ferrium`. To erase them, close
-Ferrium and delete that folder.
+Ferrium and delete that folder. Uninstalling Ferrium keeps it.
 
 Address bar searches and the new tab page use DuckDuckGo. SmartScreen is a Microsoft service that
 checks sites and downloads for known threats.
@@ -84,6 +95,8 @@ cargo clippy --all-targets
 | `src/native.rs` | Shortcuts, popups and other WebView2 events |
 | `src/address.rs` | Deciding between an address and a search |
 | `src/shell.html` | Tab strip and toolbar |
+| `build.rs` | Turning `assets/logo.svg` into the app icon |
+| `installer/` | Windows installer |
 
 Changes are listed in the [changelog](CHANGELOG.md).
 

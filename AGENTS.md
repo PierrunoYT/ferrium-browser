@@ -23,6 +23,8 @@ running: ask the user to close it, never end the process yourself.
 | `src/native.rs` | WebView2 events that `wry` does not expose: shortcuts, popups, fullscreen |
 | `src/address.rs` | Deciding between an address and a search |
 | `src/shell.html` | Tab strip and toolbar |
+| `build.rs` | Renders `assets/logo.svg` to the icon embedded in `ferrium.exe` |
+| `installer/` | Inno Setup script and the script that builds it |
 
 The toolbar is its own webview. It sends a `Command` as JSON to Rust, and Rust answers by calling
 `window.render(state)`. Rust owns all state.
@@ -72,13 +74,16 @@ Commit every new feature or change separately, then push it.
 
 **Ferrium is released as an installer, not as a zip.** Do not add a zip or portable build.
 
-The installer does not exist yet. The plan is a single `Ferrium-Setup.exe`, made with Inno Setup, that:
+Build it with `powershell -ExecutionPolicy Bypass -File installer/build.ps1`, which needs Inno Setup 6.
+The result is `target/installer/Ferrium-Setup.exe`.
 
-- installs for the current user, without administrator rights
-- installs to `%LOCALAPPDATA%\Programs\Ferrium`; `%LOCALAPPDATA%\Ferrium` is the browser profile
-- adds a Start menu entry, an optional desktop shortcut and an uninstaller
-- installs the WebView2 Runtime if it is missing
-- includes `LICENSE`, `LICENSE-EXCEPTION.md` and `THIRD-PARTY-LICENSES.txt`
+- Never change `AppId` in `installer/ferrium.iss`. Updates would install a second copy.
+- It installs for the current user to `%LOCALAPPDATA%\Programs\Ferrium`. `%LOCALAPPDATA%\Ferrium` is the
+  browser profile: never install to it, and never delete it when uninstalling.
+- It must include `LICENSE`, `LICENSE-EXCEPTION.md` and `THIRD-PARTY-LICENSES.txt`.
+- Keep `+crt-static` in `.cargo/config.toml`. Without it, Ferrium does not start on PCs that lack the
+  Visual C++ Redistributable.
+- After changing the installer, test installing, updating while Ferrium is running, and uninstalling.
 
 Publish the matching source code with every release, as the GPL requires.
 

@@ -1,0 +1,97 @@
+; Copyright (C) 2026 PierrunoYT
+; SPDX-License-Identifier: GPL-3.0-or-later
+;
+; Inno Setup script. Build it with installer/build.ps1, which passes in the defines used here.
+
+[Setup]
+; Identifies Ferrium to Windows. Never change it, or updates install a second copy.
+AppId={{31EF7846-B13B-4B7E-A7FD-5A41BEB10289}
+AppName=Ferrium
+AppVersion={#Version}
+AppPublisher=PierrunoYT
+AppPublisherURL=https://github.com/PierrunoYT/ferrium-browser
+AppSupportURL=https://github.com/PierrunoYT/ferrium-browser/issues
+AppCopyright=Copyright (C) 2026 PierrunoYT
+VersionInfoVersion={#Version}
+; Installs for the current user, without administrator rights. The browser profile is in
+; {localappdata}\Ferrium, so the program must not be installed there.
+PrivilegesRequired=lowest
+DefaultDirName={localappdata}\Programs\Ferrium
+DisableProgramGroupPage=yes
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0.17763
+WizardStyle=modern
+SetupIconFile={#Icon}
+UninstallDisplayIcon={app}\ferrium.exe
+UninstallDisplayName=Ferrium
+OutputBaseFilename=Ferrium-Setup
+Compression=lzma2
+SolidCompression=yes
+
+[Languages]
+Name: "en"; MessagesFile: "compiler:Default.isl"
+Name: "de"; MessagesFile: "compiler:Languages\German.isl"
+
+[CustomMessages]
+en.InstallingWebView2=Installing the Microsoft Edge WebView2 Runtime...
+de.InstallingWebView2=Microsoft Edge WebView2 Runtime wird installiert...
+en.WebView2Failed=Ferrium needs the Microsoft Edge WebView2 Runtime, which could not be installed. Check your internet connection and try again.
+de.WebView2Failed=Ferrium benötigt die Microsoft Edge WebView2 Runtime, die nicht installiert werden konnte. Prüfen Sie die Internetverbindung und versuchen Sie es erneut.
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
+[Files]
+Source: "{#Exe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+Source: "..\LICENSE-EXCEPTION.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\THIRD-PARTY-LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+Name: "{autoprograms}\Ferrium"; Filename: "{app}\ferrium.exe"
+Name: "{autodesktop}\Ferrium"; Filename: "{app}\ferrium.exe"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\ferrium.exe"; Description: "{cm:LaunchProgram,Ferrium}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+const
+  // Microsoft's documented key for detecting the runtime, and its small online installer.
+  WebView2Key = 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
+  WebView2Url = 'https://go.microsoft.com/fwlink/p/?LinkId=2124703';
+  WebView2Setup = 'MicrosoftEdgeWebview2Setup.exe';
+
+function HasWebView2(const RootKey: Integer): Boolean;
+var
+  Version: String;
+begin
+  Result := RegQueryStringValue(RootKey, WebView2Key, 'pv', Version)
+    and (Version <> '') and (Version <> '0.0.0.0');
+end;
+
+function WebView2Installed: Boolean;
+begin
+  Result := HasWebView2(HKLM32) or HasWebView2(HKCU);
+end;
+
+// A non-empty result stops the installation and is shown to the user.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ExitCode: Integer;
+begin
+  Result := '';
+  if WebView2Installed then
+    Exit;
+  WizardForm.PreparingLabel.Caption := CustomMessage('InstallingWebView2');
+  WizardForm.PreparingLabel.Visible := True;
+  try
+    DownloadTemporaryFile(WebView2Url, WebView2Setup, '', nil);
+    Exec(ExpandConstant('{tmp}\' + WebView2Setup), '/silent /install', '', SW_SHOW,
+      ewWaitUntilTerminated, ExitCode);
+  except
+    Log(GetExceptionMessage);
+  end;
+  if not WebView2Installed then
+    Result := CustomMessage('WebView2Failed');
+end;
