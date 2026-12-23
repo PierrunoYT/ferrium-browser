@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Ferrium
+GenericName=Web Browser
+GenericName[de]=Webbrowser
+Comment=A small, simple web browser
+Comment[de]=Ein kleiner, einfacher Webbrowser
+Exec=ferrium %U
+Icon=ferrium
+Categories=Network;WebBrowser;
+StartupWMClass=ferrium

@@ -2,10 +2,10 @@
 
 <h1 align="center">Ferrium</h1>
 
-<p align="center"><strong>A small, simple web browser for Windows.</strong></p>
+<p align="center"><strong>A small, simple web browser for Windows, macOS and Linux.</strong></p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/platform-Windows-0078D4" alt="Platform: Windows">
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D4" alt="Platforms: Windows, macOS and Linux">
   <img src="https://img.shields.io/badge/made%20with-Rust-dea584?logo=rust" alt="Made with Rust">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-4c1" alt="License: GPL-3.0"></a>
 </p>
@@ -17,10 +17,15 @@
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-Ferrium is a free, open-source web browser for Windows. Its window, tabs and controls are written in
-Rust with [wry](https://github.com/tauri-apps/wry) and [tao](https://github.com/tauri-apps/tao). Pages
-are displayed by Microsoft Edge WebView2, which is based on Chromium, so websites behave as they do in
-other Chromium browsers.
+Ferrium is a free, open-source web browser for Windows, macOS and Linux. Its window, tabs and controls
+are written in Rust with [wry](https://github.com/tauri-apps/wry) and
+[tao](https://github.com/tauri-apps/tao). Pages are displayed by the web engine of each system:
+
+| System | Engine | Websites behave as in |
+| --- | --- | --- |
+| Windows | Microsoft Edge WebView2 | Edge and Chrome |
+| macOS | WebKit | Safari |
+| Linux | WebKitGTK | GNOME Web |
 
 Ferrium is one of the open-source desktop apps from [Pierruno](https://pierruno.dev/).
 
@@ -28,88 +33,112 @@ Ferrium is one of the open-source desktop apps from [Pierruno](https://pierruno.
 
 - **Tabs.** Open, close and switch tabs with the mouse or the keyboard.
 - **One box for addresses and searches.** Type an address to open it, or anything else to search
-  DuckDuckGo. Local servers such as `localhost:3000` and files such as `C:\page.html` work too.
+  DuckDuckGo. Local servers such as `localhost:3000` and files such as `C:\page.html` or
+  `/home/me/page.html` work too.
 - **Sign-in popups that work.** Popups open as tabs and stay connected to the page that opened them.
   Popups you did not click for are blocked.
-- **Fullscreen.** For videos, and with F11 for the whole browser.
-- **Security.** Microsoft Defender SmartScreen stays on, and pages loaded over plain HTTP are marked
-  "Not secure".
-- **Light or dark.** The toolbar follows the Windows setting.
-- **Small.** The installer is under 3 MB, because Ferrium uses the WebView2 Runtime already included in
-  Windows 11.
+- **Fullscreen.** For videos and for the whole browser.
+- **Security.** Pages loaded over plain HTTP are marked "Not secure". Websites have to ask before they
+  use the camera, microphone or location. On Windows, Microsoft Defender SmartScreen stays on.
+- **Light or dark.** The toolbar follows the system setting.
+- **Small.** The download is under 3 MB, because Ferrium uses the web engine of the system.
 
-Bookmarks, a history page, restoring tabs after a restart and ad blocking are not included yet.
+Bookmarks, a history page, restoring tabs after a restart and ad blocking are not included yet. Finding
+text in a page works only on Windows so far.
 
 ## Requirements
 
-- Windows 10 (version 1809 or later) or Windows 11, x64
-- The [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/), which is included
-  in Windows 11. The installer adds it if it is missing.
+- **Windows:** Windows 10 (version 1809 or later) or Windows 11, x64, with the
+  [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Windows 11 includes it,
+  and the installer adds it if it is missing.
+- **macOS:** macOS 12 or later, on Apple silicon or Intel. Tested on macOS 27.
+- **Linux:** WebKitGTK 4.1, on X11 or Wayland. Tested on Debian 13.
 
 ## Install
 
-No release has been published yet. Until then, [build the installer](#installer) or
+No release has been published yet. Until then, [build a package](#packages) or
 [run Ferrium from source](#build-and-run).
 
-The installer, `Ferrium-Setup.exe`, installs Ferrium for your user without administrator rights. It adds
+**Windows.** The installer, `Ferrium-Setup.exe`, installs Ferrium for your user without administrator rights. It adds
 a Start menu entry, an optional desktop shortcut and an uninstaller in **Settings → Apps**. It is not
 code-signed, so SmartScreen may warn about an unknown publisher; choose **More info → Run anyway**.
 
+**macOS.** Open `Ferrium.dmg` and drag Ferrium to Applications. It is not notarized by Apple, so macOS
+blocks a downloaded copy at first; allow it in **System Settings → Privacy & Security → Open Anyway**.
+
+**Linux.** On Debian, Ubuntu and systems based on them, run `sudo apt install ./ferrium.deb`.
+
 ## Build and run
 
-You need [Rust](https://rustup.rs/) 1.92 or later and Visual Studio Build Tools with **Desktop
-development with C++**.
+You need [Rust](https://rustup.rs/) 1.92 or later, and:
 
-```powershell
-cargo build --release
-.\target\release\ferrium.exe
+- **Windows:** Visual Studio Build Tools with **Desktop development with C++**
+- **macOS:** the Xcode Command Line Tools (`xcode-select --install`)
+- **Debian and Ubuntu:**
+  `sudo apt install build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev`
+
+```sh
+cargo run --release
 ```
 
 To open pages at startup, pass their addresses:
 
-```powershell
-.\target\release\ferrium.exe example.com https://www.rust-lang.org
+```sh
+cargo run --release -- example.com https://www.rust-lang.org
 ```
 
-### Installer
+### Packages
 
-Install [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`winget install JRSoftware.InnoSetup`), then
+Each package is built on its own system and written to `target/installer`.
+
+**Windows.** Install [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`winget install JRSoftware.InnoSetup`), then
 run:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File installer\build.ps1
 ```
 
-It writes `target\installer\Ferrium-Setup.exe`.
+**macOS.** `installer/macos/build.sh` builds `Ferrium.dmg` for Apple silicon and Intel.
+
+**Linux.** `installer/linux/build.sh` builds `ferrium.deb`. It runs on the release it was built on and
+later ones.
 
 ## Keyboard shortcuts
 
-| Shortcut | Action |
-| --- | --- |
-| Ctrl+T | New tab |
-| Ctrl+W, Ctrl+F4 | Close tab |
-| Ctrl+Tab, Ctrl+Page Down | Next tab |
-| Ctrl+Shift+Tab, Ctrl+Page Up | Previous tab |
-| Ctrl+1 to Ctrl+8 | Go to that tab |
-| Ctrl+9 | Go to the last tab |
-| Ctrl+L, Alt+D, F6 | Go to the address bar |
-| Alt+Left, Alt+Right | Back, forward |
-| Ctrl+R, F5 | Reload |
-| F11 | Fullscreen |
+| Windows and Linux | macOS | Action |
+| --- | --- | --- |
+| Ctrl+T | ⌘T | New tab |
+| Ctrl+W, Ctrl+F4 | ⌘W | Close tab |
+| Ctrl+Tab, Ctrl+Page Down | ⌃Tab | Next tab |
+| Ctrl+Shift+Tab, Ctrl+Page Up | ⌃⇧Tab | Previous tab |
+| Ctrl+1 to Ctrl+8 | ⌘1 to ⌘8 | Go to that tab |
+| Ctrl+9 | ⌘9 | Go to the last tab |
+| Ctrl+L, Alt+D, F6 | ⌘L | Go to the address bar |
+| Alt+Left, Alt+Right | ⌘[, ⌘] | Back, forward |
+| Ctrl+R, F5 | ⌘R | Reload |
+| Ctrl+Plus, Ctrl+Minus, Ctrl+0 | ⌘+, ⌘−, ⌘0 | Zoom in, out, reset |
+| Ctrl+P | ⌘P | Print |
+| F11 | ⌃⌘F | Fullscreen |
 
 ## Your data
 
-Cookies, cache and other browsing data are stored in `%LOCALAPPDATA%\Ferrium`. Uninstalling Ferrium
-keeps them. To erase them, close Ferrium and delete that folder.
+Cookies, cache and other browsing data are stored in these places. Uninstalling Ferrium keeps them. To
+erase them, close Ferrium and delete them.
 
-Searches and the new tab page use DuckDuckGo. SmartScreen is a Microsoft service that checks sites and
-downloads for known threats.
+| System | Location |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\Ferrium` |
+| macOS | `WebKit/dev.pierruno.ferrium`, `Caches/dev.pierruno.ferrium` and `HTTPStorages/dev.pierruno.ferrium.binarycookies` in `~/Library` |
+| Linux | `~/.local/share/ferrium` |
+
+Searches and the new tab page use DuckDuckGo. On Windows, SmartScreen, a Microsoft service, checks
+sites and downloads for known threats.
 
 ## Development
 
 Run the checks before pushing:
 
-```powershell
+```sh
 cargo clippy --all-targets -- -D warnings
 cargo test
 ```
@@ -121,7 +150,7 @@ cargo test
 | `src/address.rs` | Deciding between an address and a search |
 | `src/shell.html` | Tab strip and toolbar |
 | `build.rs` | Turning `assets/logo.svg` into the app icon |
-| `installer/` | Windows installer |
+| `installer/` | Windows installer, macOS disk image and Debian package |
 
 [AGENTS.md](AGENTS.md) has the rules for changing the code, for people and coding agents alike.
 

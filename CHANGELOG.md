@@ -6,7 +6,7 @@ Notable changes to Ferrium are listed here. The format follows
 
 ## [0.1.0] - Unreleased
 
-First version, for Windows.
+First version, for Windows, macOS and Linux.
 
 ### Added
 
@@ -15,11 +15,16 @@ First version, for Windows.
 - A "Not secure" label on pages loaded over plain HTTP.
 - Sign-in and other popups open as tabs and stay connected to the page that opened them. Popups you
   did not click for are blocked.
-- Fullscreen for videos and, with F11, for the whole browser.
-- Keyboard shortcuts for tabs, navigation, the address bar and fullscreen.
+- Fullscreen for videos and for the whole browser.
+- Keyboard shortcuts for tabs, navigation, the address bar, zoom, printing and fullscreen. On macOS they
+  are also in the menu bar.
+- Websites have to ask before they use the camera, microphone or location.
+- On macOS and Linux, downloads are saved to the Downloads folder and shown in the toolbar.
 - Cookies and site data are kept between restarts.
-- Light and dark appearance, following Windows.
+- Light and dark appearance, following the system.
 - Addresses passed on the command line open in tabs at startup.
-- An installer in English and German that needs no administrator rights and adds the WebView2 Runtime
+- For Windows, an installer in English and German that needs no administrator rights and adds the WebView2 Runtime
   if it is missing.
+- For macOS, a disk image with an app for Apple silicon and Intel.
+- For Debian, Ubuntu and systems based on them, a `.deb` package.
 - A logo and app icon.

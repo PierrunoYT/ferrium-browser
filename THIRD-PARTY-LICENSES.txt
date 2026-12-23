@@ -1,12 +1,13 @@
 THIRD-PARTY LICENSES
 
 Ferrium is licensed under the GNU General Public License, version 3 or later
-(see LICENSE). ferrium.exe also contains the software listed here, which keeps
+(see LICENSE). The program also contains the software listed here, which keeps
 its own licenses. Where a component offers a choice of licenses, it is listed
 under the one Ferrium uses.
 
-The list covers the Windows build of Ferrium 0.1.0. Tools that are only used to
-build Ferrium, and are not part of ferrium.exe, are not listed.
+The list covers Ferrium 0.1.0 for Windows, macOS and Linux together. Each of
+them contains only a part of it. Tools that are only used to build Ferrium, and
+are not part of the program, are not listed.
 
 Contents:
 
@@ -15,6 +16,7 @@ Contents:
   3. Unicode License V3
   4. Microsoft Edge WebView2 SDK license
   5. Go license
+  6. Mozilla Public License 2.0
 
 
 ===============================================================================
@@ -125,9 +127,157 @@ wry 0.58.2
   Copyright (c) 2020-2023 Ngo Iok Ui & Tauri Programme within The Commons
   Conservancy
 
+Only on macOS or Linux:
+
+adler2 2.0.1
+  By Jonas Schievink and oyvindln
+
+async-channel 2.5.0
+concurrent-queue 2.5.0
+event-listener 5.4.2
+event-listener-strategy 0.5.4
+parking 2.2.1
+  By Stjepan Glavina, Taiki Endo and John Nunley
+  parking includes code that is Copyright 2014-2020 The Rust Project Developers
+
+atk 0.19.0
+atk-sys 0.19.0
+cairo-rs 0.22.11
+cairo-sys-rs 0.22.9
+gdk 0.19.0
+gdk-pixbuf 0.22.11
+gdk-pixbuf-sys 0.22.9
+gdk-sys 0.19.0
+gdkwayland-sys 0.19.0
+gdkx11 0.19.0
+gdkx11-sys 0.19.0
+gio 0.22.11
+gio-sys 0.22.11
+glib 0.22.11
+glib-sys 0.22.11
+gobject-sys 0.22.9
+gtk 0.19.0
+gtk-sys 0.19.0
+pango 0.22.9
+pango-sys 0.22.11
+  Copyrights in the gtk-rs Project are retained by their contributors.
+
+core-foundation 0.10.1
+core-foundation-sys 0.8.7
+core-graphics 0.25.0
+core-graphics-types 0.2.0
+  Copyright (c) 2012-2013 Mozilla Foundation
+
+crc32fast 1.5.6
+  Copyright (c) 2018 Sam Rijs, Alex Crichton and contributors
+
+dbus 0.9.12
+libdbus-sys 0.2.7
+  Copyright (c) 2014-2018 David Henningsson <diwic@ubuntu.com> and other
+  contributors
+
+dirs 7.0.0
+dirs-sys 0.5.0
+  Copyright (c) 2018-2019 dirs-rs contributors
+
+block2 0.6.2
+dispatch2 0.3.1
+objc2 0.6.5
+objc2-app-kit 0.3.2
+objc2-cloud-kit 0.3.2
+objc2-core-data 0.3.2
+objc2-core-foundation 0.3.2
+objc2-core-graphics 0.3.2
+objc2-core-image 0.3.2
+objc2-core-text 0.3.2
+objc2-core-video 0.3.2
+objc2-encode 4.1.0
+objc2-exception-helper 0.1.1
+objc2-foundation 0.3.2
+objc2-javascript-core 0.3.2
+objc2-quartz-core 0.3.2
+objc2-security 0.3.2
+objc2-web-kit 0.3.2
+  By Mads Marquart and contributors
+
+dlopen2 0.8.2
+  By Szymon Wieloch, Ahmed Masud and OpenByte
+
+fdeflate 0.3.7
+  By the image-rs Developers
+
+field-offset 0.3.7
+  Copyright (c) 2016-2021 Diggory Blake, and other contributors.
+
+flate2 1.1.11
+  Copyright (c) 2014-2026 Alex Crichton
+
+foreign-types 0.5.0
+foreign-types-shared 0.3.1
+  Copyright (c) 2017 The foreign-types Developers
+
+futures-channel 0.3.34
+futures-core 0.3.34
+futures-executor 0.3.34
+futures-io 0.3.34
+futures-task 0.3.34
+futures-util 0.3.34
+  Copyright (c) 2016 Alex Crichton
+  Copyright (c) 2017 The Tokio Authors
+
+javascriptcore-rs 2.1.0
+javascriptcore-rs-sys 2.1.0
+soup3 0.9.0
+soup3-sys 0.9.0
+webkit2gtk 3.1.0
+webkit2gtk-sys 3.1.0
+  Copyright (c) 2013-2021, The Gtk-rs Project Developers.
+  Copyright (c) 2016 Boucher, Antoni <bouanto@zoho.com>
+  Copyright (c) 2021, Tauri Programme within The Commons Conservancy.
+
+keyboard-types 0.8.3
+  Copyright (c) 2017 Pyfisch
+
+memoffset 0.9.1
+  Copyright (c) 2017 Gilad Naaman
+
+miniz_oxide 0.8.9
+miniz_oxide 0.9.1
+  Copyright (c) 2017 Frommi
+  Copyright (c) 2017-2024 oyvindln
+  Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
+  Copyright 2013-2014 RAD Game Tools and Valve Software
+
+muda 0.22.3
+  Copyright (c) 2022-2022 Tauri Programme within The Commons Conservancy
+
+once_cell 1.21.4
+  By Aleksey Kladov
+
+pin-project-lite 0.2.19
+  By Taiki Endo
+
+png 0.18.1
+  Copyright (c) 2015 nwin
+
+simd-adler32 0.3.10
+  Copyright (c) 2021 Marvin Countryman
+
+slab 0.4.12
+  Copyright (c) 2019 Carl Lerche
+
+x11 2.21.0
+x11-dl 2.21.0
+  By daggerbot, Erle Pereira and AltF02
+
+On all systems:
+
 The Rust Standard Library (see also section 3)
   Copyright (c) The Rust Project Developers (see https://thanks.rust-lang.org)
   Includes hashbrown, Copyright (c) 2016 Amanieu d'Antras
+  Includes gimli, Copyright (c) 2015 The Rust Project Developers
+  Includes object, Copyright (c) 2015 The Gimli Developers
+  Includes addr2line, Copyright (c) 2016-2018 The gimli Developers
   Includes rustc-demangle and backtrace, Copyright (c) 2014 Alex Crichton
   Includes code from Crossbeam, Copyright (c) 2019 The Crossbeam Project
   Developers
@@ -488,3 +638,20 @@ DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
 THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+
+===============================================================================
+6. Mozilla Public License 2.0
+===============================================================================
+
+Only on macOS or Linux:
+
+option-ext 0.2.0
+  By Simon Ochsenreither
+  Source code: https://github.com/soc/option-ext
+
+-------------------------------------------------------------------------------
+
+This Source Code Form is subject to the terms of the Mozilla Public License,
+v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain
+one at https://mozilla.org/MPL/2.0/.

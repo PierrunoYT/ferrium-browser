@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Additional permission under GPLv3 section 7: see LICENSE-EXCEPTION.md.
 
-//! Renders the logo to icons: `icon.rgba` for the window on Linux, and `ferrium.ico`, which goes into
-//! the Windows executable with the version details.
+//! Renders the logo to icons: `icon.rgba` for the window on Linux, `icon.png` for the app on macOS, and
+//! `ferrium.ico`, which goes into the Windows executable with the version details.
 
 use std::{
     env,
@@ -24,6 +24,8 @@ const LOGO: &str = "assets/logo.svg";
 const WINDOWS_SIZES: [u32; 9] = [16, 20, 24, 32, 40, 48, 64, 80, 256];
 /// Must match `ICON_SIZE` in `src/platform/linux.rs`.
 const LINUX_SIZE: u32 = 128;
+/// The largest size in a macOS icon. `installer/macos/build.sh` makes the smaller ones.
+const MACOS_SIZE: u32 = 1024;
 
 fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo::rerun-if-changed=build.rs");
@@ -35,6 +37,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     match env::var("CARGO_CFG_TARGET_OS")?.as_str() {
         "windows" => embed_icon(&logo, out_dir.join("ferrium.ico")),
         "linux" => Ok(fs::write(out_dir.join("icon.rgba"), render(&logo, LINUX_SIZE)?.rgba_data())?),
+        "macos" => {
+            Ok(render(&logo, MACOS_SIZE)?.write_png(File::create(out_dir.join("icon.png"))?)?)
+        }
         _ => Ok(()),
     }
 }
