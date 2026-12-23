@@ -14,9 +14,11 @@ targets=(aarch64-apple-darwin x86_64-apple-darwin)
 rustup target add "${targets[@]}"
 build=(cargo build --release --locked --target "${targets[0]}" --target "${targets[1]}")
 "${build[@]}"
-version=$(cargo pkgid --locked | sed 's/.*[#@]//')
+package=$(cargo pkgid --locked)
+version=$(sed 's/.*[#@]//' <<< "$package")
 icon=$("${build[@]}" --message-format=json 2>/dev/null |
-  sed -n '/"build-script-executed".*ferrium-browser/s/.*"out_dir":"\([^"]*\)".*/\1/p' | head -1)/icon.png
+  grep -F "\"reason\":\"build-script-executed\",\"package_id\":\"$package\"" |
+  sed -n '1s/.*"out_dir":"\([^"]*\)".*/\1/p')/icon.png
 
 output=target/installer
 image=$output/image
