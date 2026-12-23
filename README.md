@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/logo.svg" alt="Ferrium logo: a rust-orange iron nut with a globe cut out of it" width="160"></p>
 
-<h1 align="center">Ferrium</h1>
+<h1 align="center">Ferrium Browser</h1>
 
 <p align="center"><strong>A small, simple web browser for Windows, macOS and Linux.</strong></p>
 
@@ -19,13 +19,14 @@
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-Ferrium is a free, open-source web browser for Windows, macOS and Linux. Its window, tabs and controls
-are written in Rust with [wry](https://github.com/tauri-apps/wry) and
-[tao](https://github.com/tauri-apps/tao). Pages are displayed by the web engine of each system:
+Ferrium Browser, or Ferrium for short, is a free, open-source web browser built in Rust for Windows,
+macOS and Linux. Its window, tabs and controls use [wry](https://github.com/tauri-apps/wry) and
+[tao](https://github.com/tauri-apps/tao). It has no web engine of its own: pages are displayed by
+Microsoft Edge WebView2, which is based on Chromium, on Windows, and by WebKit on macOS and Linux.
 
 | System | Engine | Websites behave as in |
 | --- | --- | --- |
-| Windows | Microsoft Edge WebView2 | Edge and Chrome |
+| Windows | Microsoft Edge WebView2 (Chromium) | Edge and Chrome |
 | macOS | WebKit | Safari |
 | Linux | WebKitGTK | GNOME Web |
 
