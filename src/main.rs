@@ -449,10 +449,6 @@ impl App {
             UserEvent::Fullscreen(id, fullscreen) => {
                 if self.tabs[self.active].id == id {
                     self.page_fullscreen = fullscreen;
-                    // WebKitGTK takes the whole window out of fullscreen.
-                    if cfg!(target_os = "linux") && !fullscreen {
-                        self.fullscreen = false;
-                    }
                     self.apply_fullscreen()?;
                 }
             }
