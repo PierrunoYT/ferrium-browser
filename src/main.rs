@@ -276,8 +276,8 @@ impl App {
             return Ok(());
         }
         self.active = index;
-        self.fullscreen = false;
-        self.apply_fullscreen()?;
+        self.show_shell()?;
+        self.layout()?;
         // Show the new page before hiding the old one so the window never flashes empty.
         self.tabs[index].webview.set_visible(true)?;
         for (i, tab) in self.tabs.iter().enumerate() {
@@ -413,10 +413,7 @@ impl App {
             Command::ZoomOut => self.zoom(|zoom| zoom / ZOOM_STEP)?,
             Command::ZoomReset => self.zoom(|_| 1.0)?,
             Command::FocusAddress => {
-                if self.fullscreen {
-                    self.fullscreen = false;
-                    self.apply_fullscreen()?;
-                }
+                self.show_shell()?;
                 self.focus_address()?;
             }
             Command::ToggleFullscreen => {
@@ -456,6 +453,15 @@ impl App {
         cfg!(target_os = "macos") || !self.fullscreen
     }
 
+    /// Leaves fullscreen if it hides the toolbar.
+    fn show_shell(&mut self) -> wry::Result<()> {
+        if self.shell_visible() {
+            return Ok(());
+        }
+        self.fullscreen = false;
+        self.apply_fullscreen()
+    }
+
     fn layout(&self) -> wry::Result<()> {
         let TabFactory { window, shell, .. } = &*self.factory;
         if window.is_minimized() {
@@ -485,7 +491,8 @@ impl App {
                 .map(|tab| ShellTab { id: tab.id, title: &tab.title, loading: tab.loading })
                 .collect(),
             active: tab.id,
-            url: tab.webview.url()?,
+            // WKWebView has no address until a page starts loading, and fails instead.
+            url: tab.webview.url().unwrap_or_default(),
             can_go_back: tab.webview.can_go_back()?,
             can_go_forward: tab.webview.can_go_forward()?,
         };
@@ -540,6 +547,8 @@ fn main() {
         let Some(browser) = &mut app else { return };
         let keep_running = match event {
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => Ok(false),
+            // On macOS, quitting from the menu ends the loop without closing the window.
+            Event::LoopDestroyed => Ok(false),
             Event::WindowEvent { event, .. } => browser.window_event(event).map(|()| true),
             Event::UserEvent(event) => browser.handle(event),
             #[cfg(target_os = "macos")]

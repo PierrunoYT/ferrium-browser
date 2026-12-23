@@ -16,7 +16,7 @@ use std::{
 use block2::Block;
 use muda::{
     Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu,
-    accelerator::{Accelerator, Code, Modifiers},
+    accelerator::{Accelerator, Code, Key, KeyAccelerator, Modifiers},
 };
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
@@ -93,6 +93,10 @@ impl Host {
         _proxy: &EventLoopProxy<UserEvent>,
         shell_focused: &Rc<Cell<bool>>,
     ) -> Result<Self, Box<dyn Error>> {
+        // Without this, macOS adds its own tab bar for windows to the View menu.
+        let mtm = MainThreadMarker::new().ok_or(wry::Error::NotMainThread)?;
+        NSWindow::setAllowsAutomaticWindowTabbing(false, mtm);
+
         let mut commands = Vec::new();
         let menu = menu(&mut commands)?;
         menu.init_for_nsapp();
@@ -190,6 +194,9 @@ fn menu(commands: &mut Vec<(MenuId, Command)>) -> muda::Result<Menu> {
             &PredefinedMenuItem::select_all(None),
         ],
     )?;
+    // The plus key is somewhere else on every keyboard.
+    let zoom_in = item("Zoom In", cmd, Code::Equal, Command::ZoomIn);
+    zoom_in.set_key_accelerator(Some(KeyAccelerator::new(cmd, Key::Character("+".into()))))?;
     let view = Submenu::with_items(
         "View",
         true,
@@ -197,15 +204,10 @@ fn menu(commands: &mut Vec<(MenuId, Command)>) -> muda::Result<Menu> {
             &item("Reload Page", cmd, Code::KeyR, Command::Reload),
             &separator(),
             &item("Actual Size", cmd, Code::Digit0, Command::ZoomReset),
-            &item("Zoom In", cmd, Code::Equal, Command::ZoomIn),
+            &zoom_in,
             &item("Zoom Out", cmd, Code::Minus, Command::ZoomOut),
             &separator(),
-            &item(
-                "Toggle Full Screen",
-                cmd | Modifiers::CONTROL,
-                Code::KeyF,
-                Command::ToggleFullscreen,
-            ),
+            &PredefinedMenuItem::fullscreen(None),
         ],
     )?;
     let history = Submenu::with_items(
