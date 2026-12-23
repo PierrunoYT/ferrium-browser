@@ -9,14 +9,16 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-cargo build --release --locked
+# Names the target and folder, so that no Cargo setting puts the program elsewhere and leaves an old one here.
+target=$(rustc -vV | sed -n 's/^host: //p')
+cargo build --release --locked --target "$target" --target-dir target
 version=$(cargo pkgid --locked | sed 's/.*[#@]//')
 architecture=$(dpkg --print-architecture)
 
 output=target/installer
 package=$output/package
 rm -rf "$package"
-install -D target/release/ferrium "$package/usr/bin/ferrium"
+install -D "target/$target/release/ferrium" "$package/usr/bin/ferrium"
 install -Dm644 installer/linux/ferrium.desktop "$package/usr/share/applications/ferrium.desktop"
 install -Dm644 assets/logo.svg "$package/usr/share/icons/hicolor/scalable/apps/ferrium.svg"
 install -Dm644 -t "$package/usr/share/doc/ferrium" LICENSE LICENSE-EXCEPTION.md THIRD-PARTY-LICENSES.txt
@@ -53,23 +55,49 @@ Description: small, simple web browser
  is built in Rust and displays pages with WebKitGTK.
 END
 
-# Older versions of AppArmor do not know this kind of profile and do not need it.
+# Older versions of AppArmor do not know this kind of profile and do not need it. The trigger installs it
+# when an upgrade of the system brings a newer one.
+echo "interest-noawait /etc/apparmor.d/abi/4.0" > "$package/DEBIAN/triggers"
 cat > "$package/DEBIAN/postinst" <<'END'
 #!/bin/sh
 set -e
-if [ "$1" = configure ] && [ -e /etc/apparmor.d/abi/4.0 ]; then
-    cp /usr/share/ferrium/apparmor /etc/apparmor.d/ferrium
-    if aa-enabled --quiet 2>/dev/null; then
-        apparmor_parser --replace /etc/apparmor.d/ferrium
-    fi
+profile=/etc/apparmor.d/ferrium
+# What the package put there last. Any other profile belongs to the user and stays as it is.
+installed=/var/lib/ferrium/apparmor
+case "$1" in
+    configure | triggered) ;;
+    *) exit 0 ;;
+esac
+[ -e /etc/apparmor.d/abi/4.0 ] || exit 0
+if [ -e "$profile" ]; then
+    cmp -s "$profile" "$installed" || exit 0
+elif [ -e "$installed" ]; then
+    exit 0
+fi
+mkdir -p /var/lib/ferrium
+cp /usr/share/ferrium/apparmor "$profile"
+cp /usr/share/ferrium/apparmor "$installed"
+# During an upgrade of the system, the old kernel may refuse it. The next start loads it.
+if aa-enabled --quiet 2>/dev/null; then
+    apparmor_parser --replace "$profile" || echo "ferrium: restart to load the AppArmor profile" >&2
 fi
 END
 cat > "$package/DEBIAN/postrm" <<'END'
 #!/bin/sh
 set -e
-if [ "$1" = remove ] || [ "$1" = purge ]; then
-    rm -f /etc/apparmor.d/ferrium
+profile=/etc/apparmor.d/ferrium
+installed=/var/lib/ferrium/apparmor
+case "$1" in
+    remove | purge) ;;
+    *) exit 0 ;;
+esac
+if cmp -s "$profile" "$installed"; then
+    if aa-enabled --quiet 2>/dev/null; then
+        apparmor_parser --remove "$profile" || true
+    fi
+    rm "$profile"
 fi
+rm -rf /var/lib/ferrium
 END
 
 chmod -R u=rwX,go=rX "$package"

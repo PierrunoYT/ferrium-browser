@@ -50,6 +50,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" != "$GITHUB_SHA" ]; then
+            echo "::error::The tag was moved after the packages were built."
+            exit 1
+          fi
           version=${GITHUB_REF_NAME#v}
           awk -v heading="## [$version]" '
             index($0, "## [") == 1 { found = index($0, heading) == 1; next }
@@ -62,7 +66,7 @@ jobs:
 
           - **Windows 10 and 11:** \`Ferrium-Setup.exe\`
           - **macOS 12 or later:** \`Ferrium.dmg\`
-          - **Debian, Ubuntu and systems based on them:** \`ferrium.deb\`
+          - **Debian, Ubuntu and systems based on them, x64:** \`ferrium.deb\`
 
           The packages are not code-signed, so Windows and macOS warn about them. The
           [README](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/README.md#install)

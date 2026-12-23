@@ -86,8 +86,17 @@ jobs:
           foreach ($file in 'ferrium.exe', 'LICENSE.txt', 'LICENSE-EXCEPTION.md', 'THIRD-PARTY-LICENSES.txt') {
             if (-not (Test-Path "$app\$file")) { throw "$file is missing." }
           }
-          $ferrium = Start-Process "$app\ferrium.exe" 'https://example.com' -PassThru
-          Start-Sleep 15
+          # An error message also keeps Ferrium running, but only a working page runs this script.
+          $page = New-Item -ItemType Directory "$env:RUNNER_TEMP\page"
+          Set-Content "$page\index.html" "<script>fetch('loaded')</script>"
+          $requests = "$env:RUNNER_TEMP\requests.log"
+          $server = Start-Process python '-m', 'http.server', '8000', '--bind', '127.0.0.1', '--directory', $page -RedirectStandardError $requests -NoNewWindow -PassThru
+          Start-Sleep 3
+          $ferrium = Start-Process "$app\ferrium.exe" 'http://127.0.0.1:8000' -PassThru
+          for ($i = 0; -not (Select-String 'GET /loaded' $requests -Quiet) -and $i -lt 60; $i++) { Start-Sleep 1 }
+          Get-Content $requests
+          if (-not (Select-String 'GET /loaded' $requests -Quiet)) { throw 'The page did not load.' }
+          Stop-Process $server
           if ($ferrium.HasExited) { throw "Ferrium exited with $($ferrium.ExitCode)." }
           if (-not (Test-Path $profileDir)) { throw 'Ferrium did not create its profile.' }
 
@@ -122,8 +131,18 @@ jobs:
           hdiutil detach "$RUNNER_TEMP/image"
           codesign --verify --strict /Applications/Ferrium.app
           lipo /Applications/Ferrium.app/Contents/MacOS/ferrium -verify_arch arm64 x86_64
-          /Applications/Ferrium.app/Contents/MacOS/ferrium https://example.com &
-          sleep 15
+          # An error message also keeps Ferrium running, but only a working page runs this script.
+          mkdir page
+          echo "<script>fetch('loaded')</script>" > page/index.html
+          python3 -m http.server 8000 --bind 127.0.0.1 --directory page 2> requests.log &
+          sleep 3
+          /Applications/Ferrium.app/Contents/MacOS/ferrium http://127.0.0.1:8000 &
+          for i in {1..60}; do
+            grep -q 'GET /loaded' requests.log && break
+            sleep 1
+          done
+          cat requests.log
+          grep -q 'GET /loaded' requests.log
           kill $!
 
       - name: Build the Debian package
@@ -133,14 +152,22 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get install -y ./target/installer/ferrium.deb
-          xvfb-run -a ferrium https://example.com &
+          # An error message also keeps Ferrium running, but only a working page runs this script.
+          mkdir page
+          echo "<script>fetch('loaded').then(() => location = 'test.bin')</script>" > page/index.html
+          echo test > page/test.bin
+          python3 -m http.server 8000 --bind 127.0.0.1 --directory page 2> requests.log &
+          sleep 3
+          xvfb-run -a ferrium http://127.0.0.1:8000 &
           # Without a desktop, Ferrium first waits about 30 seconds for desktop services.
-          # An error message also keeps it running, but only pages run in the sandbox.
-          for i in {1..60}; do
-            pgrep -f '/bwrap .*WebKitWebProcess' && break
+          for i in {1..90}; do
+            grep -q 'GET /loaded' requests.log && break
             sleep 1
           done
+          cat requests.log
+          grep -q 'GET /loaded' requests.log
           sleep 5
+          cmp page/test.bin ~/Downloads/test.bin
           pgrep -x ferrium
           pgrep -f '/bwrap .*WebKitWebProcess'
           pkill -x ferrium
@@ -173,15 +200,41 @@ jobs:
             echo "::error::The protection is off, so this would test nothing."
             exit 1
           fi
-          xvfb-run -a ferrium https://example.com &
+          # An error message also keeps Ferrium running, but only a working page runs this script.
+          mkdir page
+          echo "<script>fetch('loaded')</script>" > page/index.html
+          python3 -m http.server 8000 --bind 127.0.0.1 --directory page 2> requests.log &
+          sleep 3
+          xvfb-run -a ferrium http://127.0.0.1:8000 &
           # Without a desktop, Ferrium first waits about 30 seconds for desktop services.
-          for i in {1..60}; do
-            pgrep -f '/bwrap .*WebKitWebProcess' && break
+          for i in {1..90}; do
+            grep -q 'GET /loaded' requests.log && break
             sleep 1
           done
-          sleep 5
+          cat requests.log
+          grep -q 'GET /loaded' requests.log
           pgrep -x ferrium
           pgrep -f '/bwrap .*WebKitWebProcess'
           pkill -x ferrium
+      - name: Remove, upgrade the system and keep a changed profile
+        run: |
+          profile=/etc/apparmor.d/ferrium
+          loaded() { sudo grep -q '^ferrium ' /sys/kernel/security/apparmor/profiles; }
+          loaded
           sudo apt-get remove -y ferrium
-          test ! -e /etc/apparmor.d/ferrium
+          test ! -e $profile
+          if loaded; then echo "::error::The profile is still loaded."; exit 1; fi
+
+          # Like Ubuntu 22.04, which gets this file when it is upgraded to 24.04.
+          sudo rm /etc/apparmor.d/abi/4.0
+          sudo apt-get install -y ./ferrium.deb
+          test ! -e $profile
+          sudo apt-get install -y --reinstall -o Dpkg::Options::=--force-confmiss apparmor
+          test -e $profile
+          loaded
+
+          echo '# Changed by the user' | sudo tee -a $profile
+          sudo apt-get install -y --reinstall ./ferrium.deb
+          grep 'Changed by the user' $profile
+          sudo apt-get remove -y ferrium
+          grep 'Changed by the user' $profile

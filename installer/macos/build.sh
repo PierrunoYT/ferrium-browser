@@ -12,7 +12,8 @@ cd "$(dirname "$0")/../.."
 export MACOSX_DEPLOYMENT_TARGET=12.0
 targets=(aarch64-apple-darwin x86_64-apple-darwin)
 rustup target add "${targets[@]}"
-build=(cargo build --release --locked --target "${targets[0]}" --target "${targets[1]}")
+# Names the folder, so that no Cargo setting puts the programs elsewhere and leaves old ones here.
+build=(cargo build --release --locked --target-dir target --target "${targets[0]}" --target "${targets[1]}")
 "${build[@]}"
 package=$(cargo pkgid --locked)
 version=$(sed 's/.*[#@]//' <<< "$package")

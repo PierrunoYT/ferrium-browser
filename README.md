@@ -64,7 +64,7 @@ text in a page works only on Windows so far, and websites cannot get your locati
 | --- | --- |
 | Windows | [Ferrium-Setup.exe](https://github.com/PierrunoYT/ferrium-browser/releases/latest/download/Ferrium-Setup.exe) |
 | macOS | [Ferrium.dmg](https://github.com/PierrunoYT/ferrium-browser/releases/latest/download/Ferrium.dmg) |
-| Debian and Ubuntu | [ferrium.deb](https://github.com/PierrunoYT/ferrium-browser/releases/latest/download/ferrium.deb) |
+| Debian and Ubuntu, x64 | [ferrium.deb](https://github.com/PierrunoYT/ferrium-browser/releases/latest/download/ferrium.deb) |
 
 **Windows.** The installer, `Ferrium-Setup.exe`, installs Ferrium for your user without administrator rights. It adds
 a Start menu entry, an optional desktop shortcut and an uninstaller in **Settings → Apps**. It is not
@@ -73,7 +73,8 @@ code-signed, so SmartScreen may warn about an unknown publisher; choose **More i
 **macOS.** Open `Ferrium.dmg` and drag Ferrium to Applications. It is not notarized by Apple, so macOS
 blocks a downloaded copy at first; allow it in **System Settings → Privacy & Security → Open Anyway**.
 
-**Linux.** On Debian, Ubuntu and systems based on them, run `sudo apt install ./ferrium.deb`.
+**Linux.** On Debian, Ubuntu and systems based on them, run `sudo apt install ./ferrium.deb`. The download
+is for x64 (amd64). On other processors, [build the package](#packages) yourself.
 
 Websites run in a sandbox that keeps them away from your files. It needs user namespaces, and Ferrium does
 not start without them. Ubuntu 24.04 and later only allow them for programs with an AppArmor profile, which
@@ -142,7 +143,7 @@ erase them, close Ferrium and delete them.
 | --- | --- |
 | Windows | `%LOCALAPPDATA%\Ferrium` |
 | macOS | `WebKit/dev.pierruno.ferrium`, `Caches/dev.pierruno.ferrium` and `HTTPStorages/dev.pierruno.ferrium.binarycookies` in `~/Library` |
-| Linux | `~/.local/share/ferrium` |
+| Linux | `$XDG_DATA_HOME/ferrium`, or `~/.local/share/ferrium` if `XDG_DATA_HOME` is not set |
 
 Searches use DuckDuckGo. The start page contacts nobody until you search. On Windows, SmartScreen, a Microsoft service, checks
 sites and downloads for known threats.
