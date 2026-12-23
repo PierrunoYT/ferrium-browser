@@ -18,7 +18,8 @@ First version, for Windows, macOS and Linux.
 - Fullscreen for videos and for the whole browser.
 - Keyboard shortcuts for tabs, navigation, the address bar, zoom, printing and fullscreen. On macOS they
   are also in the menu bar.
-- Websites have to ask before they use the camera, microphone or location.
+- Websites have to ask before they use the camera, microphone or location. On macOS, they cannot get the
+  location yet.
 - On macOS and Linux, downloads are saved to the Downloads folder and shown in the toolbar.
 - Cookies and site data are kept between restarts.
 - Light and dark appearance, following the system.

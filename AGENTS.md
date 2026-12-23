@@ -4,7 +4,8 @@ Ferrium is a web browser for Windows, macOS and Linux. The window, tabs and cont
 `wry`); pages are displayed by Microsoft Edge WebView2, WKWebView or WebKitGTK 4.1. The app is called
 Ferrium, the crate `ferrium-browser` and the executable `ferrium` (`ferrium.exe` on Windows).
 
-Finding text in a page is only built into WebView2, so it is still missing on macOS and Linux.
+Finding text in a page is only built into WebView2, so it is still missing on macOS and Linux. On macOS,
+location requests are refused without asking.
 
 ## Commands
 

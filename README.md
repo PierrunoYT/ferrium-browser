@@ -44,7 +44,7 @@ Ferrium is one of the open-source desktop apps from [Pierruno](https://pierruno.
 - **Small.** The download is under 3 MB, because Ferrium uses the web engine of the system.
 
 Bookmarks, a history page, restoring tabs after a restart and ad blocking are not included yet. Finding
-text in a page works only on Windows so far.
+text in a page works only on Windows so far, and websites cannot get your location on macOS.
 
 ## Requirements
 
