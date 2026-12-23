@@ -13,7 +13,6 @@ mod platform;
 use std::{
     cell::{Cell, RefCell},
     env,
-    path::Path,
     rc::Rc,
 };
 
@@ -179,13 +178,22 @@ fn with_downloads<'a>(
     proxy: &EventLoopProxy<UserEvent>,
 ) -> WebViewBuilder<'a> {
     let proxy = proxy.clone();
-    builder.with_download_started_handler(|_, _| true).with_download_completed_handler(
-        move |_, path, success| {
-            let name = path.as_deref().and_then(Path::file_name);
-            let name = name.map_or_else(|| "file".into(), |name| name.to_string_lossy());
-            let _ = proxy.send_event(UserEvent::Downloaded(success.then(|| name.into_owned())));
-        },
-    )
+    // On macOS, a finished download only comes with its URL.
+    let names = Rc::new(RefCell::new(Vec::new()));
+    let started = names.clone();
+    builder
+        .with_download_started_handler(move |url, path| {
+            platform::choose_download_path(path);
+            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            started.borrow_mut().push((url, name));
+            true
+        })
+        .with_download_completed_handler(move |url, _, success| {
+            let mut names = names.borrow_mut();
+            let index = names.iter().position(|(started, _)| *started == url);
+            let name = index.map_or_else(|| "file".into(), |index| names.remove(index).1);
+            let _ = proxy.send_event(UserEvent::Downloaded(success.then_some(name)));
+        })
 }
 
 struct App {

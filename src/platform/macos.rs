@@ -67,6 +67,9 @@ pub fn data_dir() -> Option<PathBuf> {
     None
 }
 
+/// wry picks the Downloads folder.
+pub fn choose_download_path(_path: &mut PathBuf) {}
+
 /// Windows have no icon on macOS.
 pub fn with_icon(
     builder: WindowBuilder,

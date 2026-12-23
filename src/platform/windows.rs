@@ -71,6 +71,9 @@ pub fn data_dir() -> Option<PathBuf> {
     Some(PathBuf::from(env::var_os("LOCALAPPDATA")?).join("Ferrium"))
 }
 
+/// WebView2 saves downloads itself.
+pub fn choose_download_path(_path: &mut PathBuf) {}
+
 pub fn with_icon(
     builder: WindowBuilder,
     event_loop: &EventLoop<UserEvent>,

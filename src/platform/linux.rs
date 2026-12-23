@@ -4,9 +4,13 @@
 
 //! WebKitGTK, and the parts of it that wry does not expose.
 
-use std::{cell::Cell, env, error::Error, path::PathBuf, rc::Rc};
+use std::{cell::Cell, env, error::Error, fs, path::PathBuf, rc::Rc};
 
-use gtk::{gdk, glib::Propagation, prelude::*};
+use gtk::{
+    gdk,
+    glib::{self, Propagation, UserDirectory},
+    prelude::*,
+};
 use tao::{
     event_loop::{EventLoop, EventLoopProxy},
     platform::unix::WindowExtUnix,
@@ -119,6 +123,27 @@ impl Host {
             builder = builder.with_related_view(opener.webview);
         }
         builder.build_gtk(&self.pages)
+    }
+}
+
+/// Without a Downloads folder in the user's settings, wry picks the folder Ferrium was started from.
+pub fn choose_download_path(path: &mut PathBuf) {
+    if glib::user_special_dir(UserDirectory::Downloads).is_some() {
+        return;
+    }
+    let Some(folder) = env::home_dir().map(|home| home.join("Downloads")) else { return };
+    let Some(name) = path.file_name().map(PathBuf::from) else { return };
+    if fs::create_dir_all(&folder).is_err() {
+        return;
+    }
+    *path = folder.join(&name);
+    let stem = name.file_stem().unwrap_or_default().to_string_lossy();
+    let extension = name.extension().map(|e| format!(".{}", e.to_string_lossy()));
+    let extension = extension.unwrap_or_default();
+    let mut counter = 1;
+    while path.exists() {
+        path.set_file_name(format!("{stem} ({counter}){extension}"));
+        counter += 1;
     }
 }
 
