@@ -16,7 +16,8 @@ cargo clippy --all-targets
 ```
 
 Clippy must be free of warnings on every system, since each one compiles its own module.
-`.github/workflows/ci.yml` runs clippy and the tests on all three after each push. On Windows, a
+`.github/workflows/ci.yml` runs clippy and the tests on all three after each push. It also builds the
+packages, installs them and starts Ferrium. On Windows, a
 release build fails with "access denied" while `ferrium.exe` is running: ask the user to close it, never
 end the process yourself.
 
@@ -84,6 +85,15 @@ Commit every new feature or change separately, then push it.
 **Ferrium is released as an installer, a disk image and a Debian package, not as a zip.** Do not add a zip
 or portable build. All of them must include `LICENSE`, `LICENSE-EXCEPTION.md` and
 `THIRD-PARTY-LICENSES.txt`.
+
+`.github/workflows/release.yml` publishes a release when a version tag is pushed. Only release when the
+user asks for it:
+
+1. Set the version in `Cargo.toml` and `Cargo.lock`, and the date in `CHANGELOG.md`. Commit and push.
+2. Wait until CI has passed for that commit.
+3. Tag it and push the tag: `git tag v0.1.0`, then `git push origin v0.1.0`.
+
+Never move or reuse the tag of a published release. Publish a new version instead.
 
 On Windows, `powershell -ExecutionPolicy Bypass -File installer/build.ps1` builds the installer. It needs
 Inno Setup 6. The result is `target/installer/Ferrium-Setup.exe`.

@@ -8,6 +8,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # release.yml publishes the packages built here.
+  workflow_call:
 
 permissions:
   contents: read
@@ -38,3 +40,96 @@ jobs:
           rustup default stable
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+
+  package:
+    name: ${{ matrix.system }} package
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: Windows, runner: windows-latest, file: Ferrium-Setup.exe }
+          - { system: macOS, runner: macos-latest, file: Ferrium.dmg }
+          # The package needs the release it was built on or a later one, so this is an old one.
+          - { system: Linux, runner: ubuntu-22.04, file: ferrium.deb }
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev dpkg-dev xvfb
+      - name: Update Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Build the installer
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: installer\build.ps1
+      - name: Install, update while running and uninstall
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $app = "$env:LOCALAPPDATA\Programs\Ferrium"
+          $profileDir = "$env:LOCALAPPDATA\Ferrium"
+          function Install {
+            $setup = Start-Process target\installer\Ferrium-Setup.exe '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru
+            if (-not $setup.WaitForExit(300000)) { throw 'The installer did not finish.' }
+            if ($setup.ExitCode) { throw "The installer failed with $($setup.ExitCode)." }
+          }
+
+          Install
+          foreach ($file in 'ferrium.exe', 'LICENSE.txt', 'LICENSE-EXCEPTION.md', 'THIRD-PARTY-LICENSES.txt') {
+            if (-not (Test-Path "$app\$file")) { throw "$file is missing." }
+          }
+          $ferrium = Start-Process "$app\ferrium.exe" 'https://example.com' -PassThru
+          Start-Sleep 15
+          if ($ferrium.HasExited) { throw "Ferrium exited with $($ferrium.ExitCode)." }
+          if (-not (Test-Path $profileDir)) { throw 'Ferrium did not create its profile.' }
+
+          Install
+          if (-not $ferrium.WaitForExit(10000)) { throw 'The update did not close Ferrium.' }
+
+          Start-Process "$app\unins000.exe" '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          for ($i = 0; (Test-Path $app) -and $i -lt 60; $i++) { Start-Sleep 1 }
+          if (Test-Path $app) { throw 'The program folder was not removed.' }
+          if (-not (Test-Path $profileDir)) { throw 'Uninstalling removed the browser profile.' }
+
+      - name: Build the disk image
+        if: runner.os == 'macOS'
+        run: installer/macos/build.sh
+      - name: Install and start
+        if: runner.os == 'macOS'
+        run: |
+          hdiutil attach -nobrowse -mountpoint "$RUNNER_TEMP/image" target/installer/Ferrium.dmg
+          cp -R "$RUNNER_TEMP/image/Ferrium.app" /Applications
+          hdiutil detach "$RUNNER_TEMP/image"
+          codesign --verify --strict /Applications/Ferrium.app
+          lipo /Applications/Ferrium.app/Contents/MacOS/ferrium -verify_arch arm64 x86_64
+          /Applications/Ferrium.app/Contents/MacOS/ferrium https://example.com &
+          sleep 15
+          kill $!
+
+      - name: Build the Debian package
+        if: runner.os == 'Linux'
+        run: installer/linux/build.sh
+      - name: Install, start and remove
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y ./target/installer/ferrium.deb
+          status=0
+          timeout 15 xvfb-run -a ferrium https://example.com || status=$?
+          # 124: still running when the time was up.
+          test "$status" = 124
+          sudo apt-get remove -y ferrium
+          test ! -e /usr/bin/ferrium
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.file }}
+          path: target/installer/${{ matrix.file }}
+          if-no-files-found: error
