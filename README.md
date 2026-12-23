@@ -75,6 +75,12 @@ blocks a downloaded copy at first; allow it in **System Settings → Privacy & S
 
 **Linux.** On Debian, Ubuntu and systems based on them, run `sudo apt install ./ferrium.deb`.
 
+Websites run in a sandbox that keeps them away from your files. It needs user namespaces, and Ferrium does
+not start without them. Ubuntu 24.04 and later only allow them for programs with an AppArmor profile, which
+the package installs. If you build Ferrium yourself there, put
+[that profile](installer/linux/apparmor) with the path of your `ferrium` in `/etc/apparmor.d` and load it
+with `sudo apparmor_parser --replace <file>`.
+
 ## Build and run
 
 You need [Rust](https://rustup.rs/) 1.92 or later, and:

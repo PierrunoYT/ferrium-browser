@@ -52,6 +52,8 @@ The toolbar is its own webview. It sends a `Command` as JSON to Rust, and Rust a
 - **Never load `javascript:` addresses typed by the user.** They are searched instead.
 - **On macOS, unhandled keys must skip tao's view.** `FocusObserver` in `macos.rs` arranges this. Without
   it, Home and End type control characters.
+- **On Linux, turn the sandbox on before the first page loads.** WebKitGTK leaves it off by default and
+  aborts when it is changed later. Never fall back to running without it.
 - **On Linux, a closed page is reported by `destroy`, not `close`.** `wry` destroys the page first.
 - `SHELL_HEIGHT` in `main.rs` must equal the `body` height in `shell.html`.
 

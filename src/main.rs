@@ -270,6 +270,8 @@ impl App {
 
         let host = platform::Host::new(&window, &proxy, &shell_focused)?;
         let mut context = WebContext::new(platform::data_dir());
+        #[cfg(target_os = "linux")]
+        platform::enable_sandbox(&mut context)?;
         let commands = proxy.clone();
         let mut shell = WebViewBuilder::new_with_web_context(&mut context)
             .with_devtools(false)

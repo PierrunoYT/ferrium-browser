@@ -13,6 +13,9 @@ Notable changes to Ferrium are listed here. The format follows
 
 ### Fixed
 
+- On Linux, websites run in a sandbox that keeps them away from your files. Before, a website that took over
+  the browser through a security hole could read everything you can. Ferrium does not start where the system
+  forbids the sandbox; the README explains how to allow it.
 - On macOS, a page can no longer stay on screen under the address of another site. Before, the address bar
   changed as soon as a page started to load, so a page could open a site that never answers and pose as it.
 - On Windows, the address you typed stays in the address bar while the page loads. Before, the address of

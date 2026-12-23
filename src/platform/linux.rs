@@ -4,7 +4,7 @@
 
 //! WebKitGTK, and the parts of it that wry does not expose.
 
-use std::{cell::Cell, env, error::Error, fs, path::PathBuf, rc::Rc};
+use std::{cell::Cell, env, error::Error, fs, path::PathBuf, process::Command, rc::Rc};
 
 use gtk::{
     gdk,
@@ -20,17 +20,17 @@ use webkit2gtk::{
     GeolocationPermissionRequest, NotificationPermissionRequest, PermissionRequest,
     PermissionRequestExt, PolicyDecisionExt, PolicyDecisionType, ResponsePolicyDecision,
     ResponsePolicyDecisionExt, URIResponseExt, UserMediaPermissionRequest,
-    UserMediaPermissionRequestExt, WebViewExt,
+    UserMediaPermissionRequestExt, WebContextExt, WebViewExt,
 };
 use wry::{
-    NewWindowOpener, NewWindowResponse, WebView, WebViewBuilder, WebViewBuilderExtUnix,
+    NewWindowOpener, NewWindowResponse, WebContext, WebView, WebViewBuilder, WebViewBuilderExtUnix,
     WebViewExtUnix,
 };
 
 use super::shortcuts::{Key, Modifiers, shortcut};
 use crate::{SHELL_HEIGHT, TabId, UserEvent};
 
-pub const START_HINT: &str = "It needs WebKitGTK 4.1.";
+pub const START_HINT: &str = "It needs WebKitGTK 4.1 and user namespaces. See the README.";
 const ICON: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/icon.rgba"));
 const ICON_SIZE: u32 = 128;
 
@@ -65,6 +65,29 @@ pub fn with_icon(
     _event_loop: &EventLoop<UserEvent>,
 ) -> Result<WindowBuilder, Box<dyn Error>> {
     Ok(builder.with_window_icon(Some(Icon::from_rgba(ICON.to_vec(), ICON_SIZE, ICON_SIZE)?)))
+}
+
+/// Runs pages in a sandbox, which WebKitGTK leaves off by default. That is only possible before the
+/// first page loads. wry only gives access to its context through a webview, so this makes an empty one.
+pub fn enable_sandbox(context: &mut WebContext) -> Result<(), Box<dyn Error>> {
+    // WebKitGTK ends the process when it cannot set up the sandbox, so try that first.
+    if env::var_os("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS").is_none_or(|value| value != "1") {
+        let test = Command::new("bwrap")
+            .args(["--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev"])
+            .args(["--unshare-user", "--unshare-pid", "--unshare-net", "true"])
+            .output();
+        // WebKitGTK may know another place for a missing `bwrap`.
+        if let Ok(output) = test
+            && !output.status.success()
+        {
+            let reason = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("The sandbox for websites does not work.\n{}", reason.trim()).into());
+        }
+    }
+    let webview = WebViewBuilder::new_with_web_context(context)
+        .build_gtk(&gtk::Box::new(gtk::Orientation::Vertical, 0))?;
+    webview.webview().context().ok_or("the webview has no context")?.set_sandbox_enabled(true);
+    Ok(())
 }
 
 /// The containers for the toolbar and the pages, one above the other.

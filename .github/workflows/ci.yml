@@ -121,10 +121,12 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get install -y ./target/installer/ferrium.deb
-          status=0
-          timeout 15 xvfb-run -a ferrium https://example.com || status=$?
-          # 124: still running when the time was up.
-          test "$status" = 124
+          xvfb-run -a ferrium https://example.com &
+          sleep 15
+          # An error message also keeps Ferrium running, but only pages run in the sandbox.
+          pgrep -x ferrium
+          pgrep -x bwrap
+          pkill -x ferrium
           sudo apt-get remove -y ferrium
           test ! -e /usr/bin/ferrium
 
@@ -133,3 +135,31 @@ jobs:
           name: ${{ matrix.file }}
           path: target/installer/${{ matrix.file }}
           if-no-files-found: error
+
+  # Ubuntu 24.04 blocks the sandbox of programs without an AppArmor profile.
+  linux-sandbox:
+    name: Linux package on Ubuntu 24.04
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ferrium.deb
+      - name: Install and start
+        run: |
+          # Runners turn this protection of Ubuntu off.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+          sudo apt-get update
+          sudo apt-get install -y xvfb ./ferrium.deb
+          if bwrap --ro-bind / / --unshare-user --unshare-net true; then
+            echo "::error::The protection is off, so this would test nothing."
+            exit 1
+          fi
+          xvfb-run -a ferrium https://example.com &
+          sleep 15
+          pgrep -x ferrium
+          pgrep -x bwrap
+          pkill -x ferrium
+          sudo apt-get remove -y ferrium
+          test ! -e /etc/apparmor.d/ferrium

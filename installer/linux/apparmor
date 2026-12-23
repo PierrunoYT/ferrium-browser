@@ -1,0 +1,14 @@
+# Copyright (C) 2026 PierrunoYT
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Ubuntu 24.04 and later only let programs with such a profile create user namespaces, which the
+# sandbox for websites needs. The profile restricts nothing else.
+
+abi <abi/4.0>,
+include <tunables/global>
+
+profile ferrium /usr/bin/ferrium flags=(unconfined) {
+  userns,
+
+  include if exists <local/ferrium>
+}
