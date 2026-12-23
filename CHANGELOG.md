@@ -19,6 +19,7 @@ Notable changes to Ferrium are listed here. The format follows
 - Screen readers can switch tabs. With the keyboard, the arrow keys move between the tabs and Enter opens
   one.
 - Right-clicking the toolbar no longer opens the menu for web pages. The address bar keeps its menu.
+- Ferrium no longer crashes at startup when it is given a file name with invalid characters.
 
 ## [0.1.0] - 2026-12-23
 

@@ -269,7 +269,11 @@ impl App {
             page_fullscreen: false,
             shell_focused,
         };
-        let urls: Vec<String> = env::args().skip(1).filter_map(|arg| address::resolve(&arg)).collect();
+        // Unlike `args`, this accepts file names that are not valid Unicode.
+        let urls: Vec<String> = env::args_os()
+            .skip(1)
+            .filter_map(|arg| address::resolve(&arg.to_string_lossy()))
+            .collect();
         for url in &urls {
             app.open_tab(Some(url))?;
         }
