@@ -15,7 +15,8 @@ cargo test
 cargo clippy --all-targets
 ```
 
-Clippy must be free of warnings on every system, since each one compiles its own module. On Windows, a
+Clippy must be free of warnings on every system, since each one compiles its own module.
+`.github/workflows/ci.yml` runs clippy and the tests on all three after each push. On Windows, a
 release build fails with "access denied" while `ferrium.exe` is running: ask the user to close it, never
 end the process yourself.
 
