@@ -20,6 +20,8 @@ Notable changes to Ferrium are listed here. The format follows
   one.
 - Right-clicking the toolbar no longer opens the menu for web pages. The address bar keeps its menu.
 - Ferrium no longer crashes at startup when it is given a file name with invalid characters.
+- On Windows, Ferrium recovers when WebView2 crashes. It restores the toolbar, or starts again and reopens
+  your tabs. Before, the window stayed empty.
 
 ## [0.1.0] - 2026-12-23
 

@@ -18,6 +18,12 @@ pub fn resolve(input: &str) -> Option<String> {
     Some(explicit_url(input).or_else(|| guessed_url(input)).unwrap_or_else(|| search(input)).into())
 }
 
+/// Whether `resolve` opens this address rather than searching for it.
+#[cfg(windows)]
+pub fn is_address(input: &str) -> bool {
+    explicit_url(input).is_some()
+}
+
 fn explicit_url(input: &str) -> Option<Url> {
     if let Ok(url) = Url::from_file_path(input) {
         return Some(url);

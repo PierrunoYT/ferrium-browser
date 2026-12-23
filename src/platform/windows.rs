@@ -16,7 +16,8 @@ use webview2_com::{
     AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler,
     FocusChangedEventHandler, HistoryChangedEventHandler, Microsoft::Web::WebView2::Win32::*,
     NavigationCompletedEventHandler, NavigationStartingEventHandler, NewWindowRequestedEventHandler,
-    SourceChangedEventHandler, WindowCloseRequestedEventHandler, take_pwstr,
+    ProcessFailedEventHandler, SourceChangedEventHandler, WindowCloseRequestedEventHandler,
+    take_pwstr,
 };
 use windows::{
     Win32::UI::{
@@ -106,6 +107,15 @@ impl Host {
             .with_bounds(shell_bounds(window))
             .build_as_child(window)?;
         self.attach_input(&shell.controller(), true)?;
+        let proxy = self.proxy.clone();
+        on_process_failed(&shell.webview(), move |kind| {
+            let event = match kind {
+                COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => UserEvent::EngineCrashed,
+                COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => UserEvent::ShellCrashed,
+                _ => return,
+            };
+            let _ = proxy.send_event(event);
+        })?;
         Ok(shell)
     }
 
@@ -174,6 +184,20 @@ impl Host {
     }
 }
 
+fn on_process_failed(
+    webview: &ICoreWebView2,
+    failed: impl Fn(COREWEBVIEW2_PROCESS_FAILED_KIND) + 'static,
+) -> windows::core::Result<()> {
+    let handler = ProcessFailedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+        unsafe { args.ProcessFailedKind(&mut kind) }?;
+        failed(kind);
+        Ok(())
+    }));
+    unsafe { webview.add_ProcessFailed(&handler, &mut 0) }
+}
+
 fn key(key: VIRTUAL_KEY) -> Option<Key> {
     Some(match key {
         VK_TAB => Key::Tab,
@@ -238,6 +262,13 @@ pub fn attach_tab(
             })),
             &mut token,
         )?;
+        // WebView2 shows an error in place of a crashed page, but may never complete its navigation.
+        let crashed = proxy.clone();
+        on_process_failed(&webview, move |kind| {
+            if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+                let _ = crashed.send_event(UserEvent::Loading(id, false));
+            }
+        })?;
         // Also covers in-page navigation, which never fires a page load.
         let changed = sender(UserEvent::Changed);
         webview.add_SourceChanged(

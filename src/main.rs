@@ -35,6 +35,7 @@ static START_PAGE: LazyLock<String> = LazyLock::new(|| {
     // Only forms write a space as a plus.
     format!("data:text/html;charset=utf-8,{}", html.replace('+', "%20"))
 });
+const SHELL_PAGE: &str = include_str!("shell.html");
 /// Height of the tab strip and toolbar in logical pixels; must match `body` in `shell.html`.
 const SHELL_HEIGHT: f64 = 82.0;
 const ZOOM_STEP: f64 = 1.1;
@@ -81,6 +82,12 @@ enum UserEvent {
     #[cfg(not(target_os = "macos"))]
     Fullscreen(TabId, bool),
     Closed(TabId),
+    /// The process that draws the toolbar crashed.
+    #[cfg(windows)]
+    ShellCrashed,
+    /// The main process of WebView2 crashed, which closed every webview.
+    #[cfg(windows)]
+    EngineCrashed,
     /// The file name of a finished download, or `None` if it failed.
     Downloaded(Option<String>),
     /// A page asks for a popup, which needs a tab.
@@ -95,6 +102,8 @@ struct Tab {
     id: TabId,
     webview: WebView,
     title: String,
+    /// The address of the page. After a crash, the webview no longer knows it.
+    url: String,
     /// The address the user asked for, shown until the page replaces the previous one. It goes as soon
     /// as the tab does anything else, so that a page cannot stay on screen under this address.
     pending: Option<String>,
@@ -107,7 +116,7 @@ struct Tab {
 struct ShellState<'a> {
     tabs: Vec<ShellTab<'a>>,
     active: TabId,
-    url: String,
+    url: &'a str,
     can_go_back: bool,
     can_go_forward: bool,
 }
@@ -180,6 +189,7 @@ impl TabFactory {
             id,
             webview,
             title: String::new(),
+            url: String::new(),
             pending: url.filter(|url| *url != *START_PAGE).map(Into::into),
             loading: url.is_some(),
             zoom: 1.0,
@@ -220,6 +230,9 @@ struct App {
     fullscreen: bool,
     /// Whether the active page, such as a video, is in fullscreen.
     page_fullscreen: bool,
+    /// The addresses to open in a new process after WebView2 crashed.
+    #[cfg(windows)]
+    reopen: Option<Vec<String>>,
     /// Whether the toolbar has the keyboard, rather than the page.
     shell_focused: Rc<Cell<bool>>,
 }
@@ -240,7 +253,7 @@ impl App {
         let mut shell = WebViewBuilder::new_with_web_context(&mut context)
             .with_devtools(false)
             .with_autoplay(false)
-            .with_html(include_str!("shell.html"))
+            .with_html(SHELL_PAGE)
             // The shell controls the browser, so nothing dropped on it may replace it.
             .with_navigation_handler(|url| url == "about:blank" || url.starts_with("data:text/html"))
             .with_ipc_handler(move |request| {
@@ -267,6 +280,8 @@ impl App {
             active: 0,
             fullscreen: false,
             page_fullscreen: false,
+            #[cfg(windows)]
+            reopen: None,
             shell_focused,
         };
         // Unlike `args`, this accepts file names that are not valid Unicode.
@@ -340,7 +355,12 @@ impl App {
             UserEvent::Command(command) => return self.run(command),
             UserEvent::Changed(id) => {
                 if let Some(index) = self.position(id) {
-                    self.tabs[index].pending = None;
+                    let tab = &mut self.tabs[index];
+                    // Fails after a crash, and in WKWebView until a page starts loading.
+                    if let Ok(url) = tab.webview.url() {
+                        tab.url = url;
+                    }
+                    tab.pending = None;
                     if index == self.active {
                         self.render()?;
                     }
@@ -386,6 +406,15 @@ impl App {
                 if let Some(index) = self.position(id) {
                     return self.close(index);
                 }
+            }
+            #[cfg(windows)]
+            UserEvent::ShellCrashed => self.factory.shell.load_html(SHELL_PAGE)?,
+            #[cfg(windows)]
+            UserEvent::EngineCrashed => {
+                let addresses = self.tabs.iter().map(|tab| tab.pending.as_ref().unwrap_or(&tab.url));
+                self.reopen =
+                    Some(addresses.filter(|url| address::is_address(url)).cloned().collect());
+                return Ok(false);
             }
             UserEvent::Downloaded(name) => {
                 let message = match name {
@@ -544,14 +573,10 @@ impl App {
                 .map(|tab| ShellTab { id: tab.id, title: &tab.title, loading: tab.loading })
                 .collect(),
             active: tab.id,
-            // WKWebView has no address until a page starts loading, and fails instead. The start page
-            // leaves the address bar empty.
-            url: tab
-                .pending
-                .clone()
-                .or_else(|| tab.webview.url().ok())
-                .filter(|url| *url != *START_PAGE)
-                .unwrap_or_default(),
+            // The start page leaves the address bar empty.
+            url: Some(tab.pending.as_ref().unwrap_or(&tab.url))
+                .filter(|url| **url != *START_PAGE)
+                .map_or("", String::as_str),
             can_go_back: tab.webview.can_go_back()?,
             can_go_forward: tab.webview.can_go_forward()?,
         };
@@ -588,6 +613,20 @@ impl App {
     }
 }
 
+/// Asks before it starts Ferrium again, so that repeated crashes cannot go on forever.
+#[cfg(windows)]
+fn restart(addresses: &[String]) {
+    platform::show_error(
+        "Microsoft Edge WebView2, which displays the pages, stopped working.\n\n\
+         Ferrium will start again and reopen your tabs.",
+    );
+    let started = env::current_exe()
+        .and_then(|program| std::process::Command::new(program).args(addresses).spawn());
+    if let Err(error) = started {
+        platform::show_error(&format!("Ferrium could not start again.\n\n{error}"));
+    }
+}
+
 fn main() {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let mut app = match App::new(&event_loop) {
@@ -619,8 +658,14 @@ fn main() {
             Ok(false) => {
                 // The event loop exits the process without dropping its state, and the engines need
                 // a clean shutdown to save cookies.
+                #[cfg(windows)]
+                let reopen = browser.reopen.take();
                 app = None;
                 *control_flow = ControlFlow::Exit;
+                #[cfg(windows)]
+                if let Some(addresses) = reopen {
+                    restart(&addresses);
+                }
             }
             Err(error) => eprintln!("ferrium: {error}"),
         }
