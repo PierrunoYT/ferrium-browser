@@ -24,6 +24,12 @@ pub fn is_address(input: &str) -> bool {
     explicit_url(input).is_some()
 }
 
+/// Whether both addresses belong to the same site. Files and `data:` pages never do.
+#[cfg(any(target_os = "macos", test))]
+pub fn same_origin(a: &str, b: &str) -> bool {
+    matches!((Url::parse(a), Url::parse(b)), (Ok(a), Ok(b)) if a.origin() == b.origin())
+}
+
 fn explicit_url(input: &str) -> Option<Url> {
     if let Ok(url) = Url::from_file_path(input) {
         return Some(url);
@@ -76,7 +82,7 @@ fn search(query: &str) -> Url {
 
 #[cfg(test)]
 mod tests {
-    use super::resolve;
+    use super::{resolve, same_origin};
 
     #[track_caller]
     fn check(input: &str, expected: &str) {
@@ -112,6 +118,17 @@ mod tests {
         check("me@example.com", "https://duckduckgo.com/?q=me%40example.com");
         check("etc...", "https://duckduckgo.com/?q=etc...");
         check("javascript:alert(1)", "https://duckduckgo.com/?q=javascript%3Aalert%281%29");
+    }
+
+    #[test]
+    fn compares_origins() {
+        assert!(same_origin("https://example.com/a", "https://example.com:443/b?c#d"));
+        assert!(!same_origin("https://example.com/", "http://example.com/"));
+        assert!(!same_origin("https://example.com/", "https://example.com:8443/"));
+        assert!(!same_origin("https://example.com/", "https://www.example.com/"));
+        assert!(!same_origin("https://example.com@evil.test/", "https://example.com/"));
+        assert!(!same_origin("data:text/html,a", "data:text/html,a"));
+        assert!(!same_origin("https://example.com/", ""));
     }
 
     #[test]

@@ -276,7 +276,7 @@ pub fn attach_tab(
         webview.configuration().preferences().setJavaScriptCanOpenWindowsAutomatically(false);
 
         let navigation = webview.navigationDelegate().expect("wry sets a navigation delegate");
-        let navigation = NavigationDelegate::new(mtm, navigation);
+        let navigation = NavigationDelegate::new(mtm, navigation, id, proxy.clone());
         webview.setNavigationDelegate(Some(ProtocolObject::from_ref(&*navigation)));
         let ui = webview.UIDelegate().expect("wry sets a UI delegate");
         let ui = UiDelegate::new(mtm, ui, id, proxy.clone());
@@ -284,6 +284,10 @@ pub fn attach_tab(
         let observer = Observer::new(mtm, webview, id, proxy.clone());
         Ok(Hooks { _observer: observer, _navigation: navigation, _ui: ui })
     }
+}
+
+pub fn is_loading(tab: &WebView) -> bool {
+    unsafe { tab.webview().isLoading() }
 }
 
 pub fn stop(tab: &WebView) -> wry::Result<()> {
@@ -316,8 +320,11 @@ define_class!(
             _context: *mut c_void,
         ) {
             let ObserverIvars { webview, id, proxy } = self.ivars();
-            let event = if key.is_some_and(|key| key.isEqualToString(ns_string!("loading"))) {
+            let is = |name| key.is_some_and(|key| key.isEqualToString(name));
+            let event = if is(ns_string!("loading")) {
                 UserEvent::Loading(*id, unsafe { webview.isLoading() })
+            } else if is(ns_string!("URL")) {
+                UserEvent::AddressReported(*id)
             } else {
                 UserEvent::Changed(*id)
             };
@@ -442,13 +449,18 @@ fn user_moves_focus(mtm: MainThreadMarker) -> bool {
     clicked || NSWorkspace::sharedWorkspace().isVoiceOverEnabled()
 }
 
-type InnerNavigationDelegate = Retained<ProtocolObject<dyn WKNavigationDelegate>>;
+struct NavigationDelegateIvars {
+    inner: Retained<ProtocolObject<dyn WKNavigationDelegate>>,
+    id: TabId,
+    proxy: EventLoopProxy<UserEvent>,
+}
 
 define_class!(
-    /// Shows an error when a page fails, which WebKit leaves blank. The rest goes to wry's delegate.
+    /// Reports which page is on screen, and shows an error when one fails, which WebKit leaves blank.
+    /// The rest goes to wry's delegate.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[ivars = InnerNavigationDelegate]
+    #[ivars = NavigationDelegateIvars]
     struct NavigationDelegate;
 
     unsafe impl NSObjectProtocol for NavigationDelegate {}
@@ -457,16 +469,25 @@ define_class!(
         #[unsafe(method(respondsToSelector:))]
         fn responds_to_selector(&self, selector: Sel) -> bool {
             let own: bool = unsafe { msg_send![super(self), respondsToSelector: selector] };
-            own || self.ivars().respondsToSelector(selector)
+            own || self.ivars().inner.respondsToSelector(selector)
         }
 
         #[unsafe(method(forwardingTargetForSelector:))]
         fn forwarding_target(&self, _selector: Sel) -> *const AnyObject {
-            Retained::as_ptr(self.ivars()).cast()
+            Retained::as_ptr(&self.ivars().inner).cast()
         }
     }
 
     unsafe impl WKNavigationDelegate for NavigationDelegate {
+        #[unsafe(method(webView:didCommitNavigation:))]
+        fn committed(&self, webview: &WKWebView, navigation: Option<&WKNavigation>) {
+            let NavigationDelegateIvars { inner, id, proxy } = self.ivars();
+            unsafe { inner.webView_didCommitNavigation(webview, navigation) };
+            if let Some(url) = unsafe { webview.URL() }.and_then(|url| url.absoluteString()) {
+                let _ = proxy.send_event(UserEvent::Committed(*id, url.to_string()));
+            }
+        }
+
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
         fn failed(&self, webview: &WKWebView, _navigation: Option<&WKNavigation>, error: &NSError) {
             // Pages also "fail" when the user stops them or when they turn into a download.
@@ -493,8 +514,13 @@ define_class!(
 );
 
 impl NavigationDelegate {
-    fn new(mtm: MainThreadMarker, inner: InnerNavigationDelegate) -> Retained<Self> {
-        let delegate = Self::alloc(mtm).set_ivars(inner);
+    fn new(
+        mtm: MainThreadMarker,
+        inner: Retained<ProtocolObject<dyn WKNavigationDelegate>>,
+        id: TabId,
+        proxy: EventLoopProxy<UserEvent>,
+    ) -> Retained<Self> {
+        let delegate = Self::alloc(mtm).set_ivars(NavigationDelegateIvars { inner, id, proxy });
         unsafe { msg_send![super(delegate), init] }
     }
 }

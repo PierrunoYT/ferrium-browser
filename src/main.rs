@@ -78,6 +78,12 @@ enum UserEvent {
     /// A tab started to load this address.
     #[cfg(windows)]
     Navigating(TabId, String),
+    /// WKWebView reports another address, maybe of a page that has yet to answer.
+    #[cfg(target_os = "macos")]
+    AddressReported(TabId),
+    /// The page at this address replaced the previous one.
+    #[cfg(target_os = "macos")]
+    Committed(TabId, String),
     /// A page entered or left fullscreen. WebKit handles this alone on macOS.
     #[cfg(not(target_os = "macos"))]
     Fullscreen(TabId, bool),
@@ -126,6 +132,21 @@ struct ShellTab<'a> {
     id: TabId,
     title: &'a str,
     loading: bool,
+}
+
+impl Tab {
+    /// Reads the address from the webview.
+    fn update_url(&mut self) {
+        // Fails after a crash, and in WKWebView until a page starts loading.
+        let Ok(url) = self.webview.url() else { return };
+        // While loading, WKWebView gives the address of the next page, with the previous one still on
+        // screen. Only accept what that page could also show with `history.pushState`.
+        #[cfg(target_os = "macos")]
+        if platform::is_loading(&self.webview) && !address::same_origin(&url, &self.url) {
+            return;
+        }
+        self.url = url;
+    }
 }
 
 /// Creates tabs. Shared with the pages, because on macOS and Linux a popup needs its tab right away.
@@ -356,10 +377,7 @@ impl App {
             UserEvent::Changed(id) => {
                 if let Some(index) = self.position(id) {
                     let tab = &mut self.tabs[index];
-                    // Fails after a crash, and in WKWebView until a page starts loading.
-                    if let Ok(url) = tab.webview.url() {
-                        tab.url = url;
-                    }
+                    tab.update_url();
                     tab.pending = None;
                     if index == self.active {
                         self.render()?;
@@ -378,7 +396,28 @@ impl App {
                     tab.loading = loading;
                     if !loading {
                         tab.pending = None;
+                        #[cfg(target_os = "macos")]
+                        tab.update_url();
                     }
+                    self.render()?;
+                }
+            }
+            #[cfg(target_os = "macos")]
+            UserEvent::AddressReported(id) => {
+                if let Some(index) = self.position(id) {
+                    let tab = &mut self.tabs[index];
+                    tab.update_url();
+                    let reported = tab.webview.url().ok();
+                    tab.pending.take_if(|pending| Some(&*pending) != reported.as_ref());
+                    self.render()?;
+                }
+            }
+            #[cfg(target_os = "macos")]
+            UserEvent::Committed(id, url) => {
+                if let Some(index) = self.position(id) {
+                    let tab = &mut self.tabs[index];
+                    tab.url = url;
+                    tab.pending = None;
                     self.render()?;
                 }
             }
