@@ -4,7 +4,15 @@
 
 //! WebKitGTK, and the parts of it that wry does not expose.
 
-use std::{cell::Cell, env, error::Error, fs, path::PathBuf, process::Command, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    env,
+    error::Error,
+    fs,
+    path::PathBuf,
+    process::Command,
+    rc::Rc,
+};
 
 use gtk::{
     gdk,
@@ -225,11 +233,16 @@ pub fn attach_tab(
     // Also covers in-page navigation, which never fires a page load.
     let reported = sender(UserEvent::AddressReported);
     webview.connect_uri_notify(move |_| reported());
+    // The host of the page on screen. While loading, `uri` already gives the address of the next page.
+    let host = Rc::new(RefCell::new(None));
+    let committed = host.clone();
     let events = proxy.clone();
     webview.connect_load_changed(move |webview, event| {
         if event == LoadEvent::Committed
             && let Some(url) = webview.uri()
         {
+            *committed.borrow_mut() =
+                url::Url::parse(&url).ok().and_then(|url| url.host_str().map(str::to_owned));
             let _ = events.send_event(UserEvent::Committed(id, url.into()));
         }
     });
@@ -273,7 +286,9 @@ pub fn attach_tab(
         download
     });
     // WebKitGTK denies every request unless told otherwise.
-    webview.connect_permission_request(ask_permission);
+    webview.connect_permission_request(move |webview, request| {
+        ask_permission(webview, request, host.borrow().as_deref())
+    });
     Ok(Hooks)
 }
 
@@ -284,7 +299,13 @@ fn is_attachment(response: &webkit2gtk::URIResponse) -> bool {
         .is_some_and(|value| value.trim_start().to_ascii_lowercase().starts_with("attachment"))
 }
 
-fn ask_permission(webview: &webkit2gtk::WebView, request: &PermissionRequest) -> bool {
+/// Names the site in the tab, also when a frame asks: frames of other sites only get to ask if that site
+/// lets them.
+fn ask_permission(
+    webview: &webkit2gtk::WebView,
+    request: &PermissionRequest,
+    host: Option<&str>,
+) -> bool {
     let wanted = if let Some(media) = request.downcast_ref::<UserMediaPermissionRequest>() {
         match (media.is_for_audio_device(), media.is_for_video_device()) {
             (true, true) => "use your camera and microphone",
@@ -300,8 +321,7 @@ fn ask_permission(webview: &webkit2gtk::WebView, request: &PermissionRequest) ->
         return false;
     };
 
-    let address = webview.uri().and_then(|uri| url::Url::parse(&uri).ok());
-    let site = address.as_ref().and_then(|url| url.host_str()).unwrap_or("This page");
+    let site = host.unwrap_or("This page");
     let parent = webview.toplevel().and_then(|window| window.downcast::<gtk::Window>().ok());
     let dialog = gtk::MessageDialog::new(
         parent.as_ref(),
