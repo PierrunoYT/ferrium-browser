@@ -321,12 +321,20 @@ impl App {
             shell_focused,
         };
         // Unlike `args`, this accepts file names that are not valid Unicode.
-        let urls: Vec<String> = env::args_os()
-            .skip(1)
-            .filter_map(|arg| address::resolve(&arg.to_string_lossy()))
-            .collect();
+        let arguments = env::args_os().skip(1).map(|arg| arg.to_string_lossy().into_owned());
+        #[cfg(windows)]
+        let session = session_file().and_then(|file| Some((std::fs::read_to_string(&file).ok()?, file)));
+        #[cfg(windows)]
+        let arguments = arguments
+            .chain(session.iter().flat_map(|(addresses, _)| addresses.lines().map(str::to_owned)));
+        let urls: Vec<String> =
+            arguments.filter_map(|argument| address::resolve(&argument)).collect();
         for url in &urls {
             app.open_tab(Some(url))?;
+        }
+        #[cfg(windows)]
+        if let Some((_, file)) = session {
+            let _ = std::fs::remove_file(file);
         }
         if urls.is_empty() {
             app.open_tab(Some(&START_PAGE))?;
@@ -663,15 +671,24 @@ impl App {
     }
 }
 
+/// The addresses to reopen after a crash, one per line. They can be too long for a command line, and in a
+/// file they are not lost if Ferrium fails to start again.
+#[cfg(windows)]
+fn session_file() -> Option<std::path::PathBuf> {
+    Some(platform::data_dir()?.join("reopen.txt"))
+}
+
 /// Asks before it starts Ferrium again, so that repeated crashes cannot go on forever.
 #[cfg(windows)]
 fn restart(addresses: &[String]) {
+    let saved = session_file().map_or(Ok(()), |file| std::fs::write(file, addresses.join("\n")));
     platform::show_error(
         "Microsoft Edge WebView2, which displays the pages, stopped working.\n\n\
          Ferrium will start again and reopen your tabs.",
     );
-    let started = env::current_exe()
-        .and_then(|program| std::process::Command::new(program).args(addresses).spawn());
+    let started = saved
+        .and_then(|()| env::current_exe())
+        .and_then(|program| std::process::Command::new(program).spawn());
     if let Err(error) = started {
         platform::show_error(&format!("Ferrium could not start again.\n\n{error}"));
     }
