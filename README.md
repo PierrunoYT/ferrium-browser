@@ -104,8 +104,8 @@ cargo run --release -- example.com https://www.rust-lang.org
 
 Each package is built on its own system and written to `target/installer`.
 
-**Windows.** Install [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`winget install JRSoftware.InnoSetup`), then
-run:
+**Windows.** Install [Inno Setup](https://jrsoftware.org/isinfo.php) 6.3 or later
+(`winget install JRSoftware.InnoSetup`), then run:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File installer\build.ps1

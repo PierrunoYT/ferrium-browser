@@ -1,7 +1,7 @@
 # Copyright (C) 2026 PierrunoYT
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Builds target\installer\Ferrium-Setup.exe. Needs Rust and Inno Setup 6.
+# Builds target\installer\Ferrium-Setup.exe. Needs Rust and Inno Setup 6.3 or later.
 
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot)
@@ -15,7 +15,8 @@ if (-not $iscc) { throw 'Inno Setup 6 is missing. Install it with: winget instal
 
 # A separate target folder, so that a running target\release\ferrium.exe does not block the build.
 $output = Join-Path (Get-Location) 'target\installer'
-$messages = cargo build --release --locked --target-dir $output --message-format=json-render-diagnostics
+# The installer is for x64, whatever this PC or its Cargo settings use.
+$messages = cargo build --release --locked --target x86_64-pc-windows-msvc --target-dir $output --message-format=json-render-diagnostics
 if ($LASTEXITCODE) { throw 'The build failed.' }
 $messages = $messages | ConvertFrom-Json
 

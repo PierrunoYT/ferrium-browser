@@ -35,6 +35,9 @@ Notable changes to Ferrium are listed here. The format follows
 - Ferrium no longer crashes at startup when it is given a file name with invalid characters.
 - On Windows, Ferrium recovers when WebView2 crashes. It restores the toolbar, or starts again and reopens
   your tabs, however many they are. Before, the window stayed empty.
+- On Windows, uninstalling asks you to close Ferrium first. Before, it could leave the program behind.
+- The Windows installer refuses the folder with your browsing data, and updates a WebView2 Runtime that is
+  too old for Ferrium.
 
 ## [0.1.0] - 2026-12-23
 

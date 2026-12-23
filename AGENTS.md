@@ -99,7 +99,7 @@ user asks for it:
 Never move or reuse the tag of a published release. Publish a new version instead.
 
 On Windows, `powershell -ExecutionPolicy Bypass -File installer/build.ps1` builds the installer. It needs
-Inno Setup 6. The result is `target/installer/Ferrium-Setup.exe`.
+Inno Setup 6.3 or later. The result is `target/installer/Ferrium-Setup.exe`.
 
 - Never change `AppId` in `installer/ferrium.iss`. Updates would install a second copy.
 - It installs for the current user to `%LOCALAPPDATA%\Programs\Ferrium`. `%LOCALAPPDATA%\Ferrium` is the

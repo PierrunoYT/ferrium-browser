@@ -3,6 +3,10 @@
 ;
 ; Inno Setup script. Build it with installer/build.ps1, which passes in the defines used here.
 
+#if Ver < EncodeVer(6, 3, 0)
+  #error Ferrium needs Inno Setup 6.3 or later
+#endif
+
 [Setup]
 ; Identifies Ferrium to Windows. Never change it, or updates install a second copy.
 AppId={{31EF7846-B13B-4B7E-A7FD-5A41BEB10289}
@@ -38,6 +42,10 @@ en.InstallingWebView2=Installing the Microsoft Edge WebView2 Runtime...
 de.InstallingWebView2=Microsoft Edge WebView2 Runtime wird installiert...
 en.WebView2Failed=Ferrium needs the Microsoft Edge WebView2 Runtime, which could not be installed. Check your internet connection and try again.
 de.WebView2Failed=Ferrium benötigt die Microsoft Edge WebView2 Runtime, die nicht installiert werden konnte. Prüfen Sie die Internetverbindung und versuchen Sie es erneut.
+en.ProfileFolder=Ferrium keeps your browsing data in this folder. Go back and choose another one.
+de.ProfileFolder=Ferrium speichert in diesem Ordner Ihre Browserdaten. Gehen Sie zurück und wählen Sie einen anderen.
+en.CloseFerrium=Ferrium is still running. Close it, then try again.
+de.CloseFerrium=Ferrium läuft noch. Schließen Sie es und versuchen Sie es erneut.
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
@@ -62,12 +70,15 @@ const
   WebView2Url = 'https://go.microsoft.com/fwlink/p/?LinkId=2124703';
   WebView2Setup = 'MicrosoftEdgeWebview2Setup.exe';
 
+// Version 92 is the first with everything Ferrium cannot start without (ICoreWebView2Settings4).
 function HasWebView2(const RootKey: Integer): Boolean;
 var
-  Version: String;
+  Text: String;
+  Version: Int64;
 begin
-  Result := RegQueryStringValue(RootKey, WebView2Key, 'pv', Version)
-    and (Version <> '') and (Version <> '0.0.0.0');
+  Result := RegQueryStringValue(RootKey, WebView2Key, 'pv', Text)
+    and StrToVersion(Text, Version)
+    and (ComparePackedVersion(Version, PackVersionComponents(92, 0, 902, 49)) >= 0);
 end;
 
 function WebView2Installed: Boolean;
@@ -81,6 +92,12 @@ var
   ExitCode: Integer;
 begin
   Result := '';
+  if Pos(Lowercase(ExpandConstant('{localappdata}\Ferrium\')),
+    Lowercase(AddBackslash(ExpandFileName(ExpandConstant('{app}'))))) = 1 then
+  begin
+    Result := CustomMessage('ProfileFolder');
+    Exit;
+  end;
   if WebView2Installed then
     Exit;
   WizardForm.PreparingLabel.Caption := CustomMessage('InstallingWebView2');
@@ -94,4 +111,27 @@ begin
   end;
   if not WebView2Installed then
     Result := CustomMessage('WebView2Failed');
+end;
+
+// Windows does not let anyone write to a program that is running.
+function FerriumRunning: Boolean;
+var
+  Exe: String;
+begin
+  Result := False;
+  Exe := ExpandConstant('{app}\ferrium.exe');
+  if FileExists(Exe) then
+    try
+      TFileStream.Create(Exe, fmOpenReadWrite).Free;
+    except
+      Result := True;
+    end;
+end;
+
+// Updates close Ferrium, but the uninstaller cannot, and would leave the program behind.
+function InitializeUninstall: Boolean;
+begin
+  Result := True;
+  while Result and FerriumRunning do
+    Result := SuppressibleMsgBox(CustomMessage('CloseFerrium'), mbError, MB_RETRYCANCEL, IDCANCEL) = IDRETRY;
 end;
