@@ -216,7 +216,10 @@ struct App {
     tabs: Vec<Tab>,
     factory: Rc<TabFactory>,
     active: usize,
+    /// Whether the user put the browser in fullscreen.
     fullscreen: bool,
+    /// Whether the active page, such as a video, is in fullscreen.
+    page_fullscreen: bool,
     /// Whether the toolbar has the keyboard, rather than the page.
     shell_focused: Rc<Cell<bool>>,
 }
@@ -263,6 +266,7 @@ impl App {
             }),
             active: 0,
             fullscreen: false,
+            page_fullscreen: false,
             shell_focused,
         };
         let urls: Vec<String> = env::args().skip(1).filter_map(|arg| address::resolve(&arg)).collect();
@@ -366,7 +370,11 @@ impl App {
             #[cfg(not(target_os = "macos"))]
             UserEvent::Fullscreen(id, fullscreen) => {
                 if self.tabs[self.active].id == id {
-                    self.fullscreen = fullscreen;
+                    self.page_fullscreen = fullscreen;
+                    // WebKitGTK takes the whole window out of fullscreen.
+                    if cfg!(target_os = "linux") && !fullscreen {
+                        self.fullscreen = false;
+                    }
                     self.apply_fullscreen()?;
                 }
             }
@@ -451,7 +459,8 @@ impl App {
                 self.focus_address()?;
             }
             Command::ToggleFullscreen => {
-                self.fullscreen = !self.fullscreen;
+                self.fullscreen = !self.is_fullscreen();
+                self.page_fullscreen = false;
                 self.apply_fullscreen()?;
             }
         }
@@ -481,10 +490,14 @@ impl App {
         if self.factory.window.is_minimized() { Ok(()) } else { webview.focus() }
     }
 
+    fn is_fullscreen(&self) -> bool {
+        self.fullscreen || self.page_fullscreen
+    }
+
     /// Mac users expect the toolbar in fullscreen; WebKit shows fullscreen videos in a window of
     /// their own there.
     fn shell_visible(&self) -> bool {
-        cfg!(target_os = "macos") || !self.fullscreen
+        cfg!(target_os = "macos") || !self.is_fullscreen()
     }
 
     /// Leaves fullscreen if it hides the toolbar.
@@ -493,6 +506,7 @@ impl App {
             return Ok(());
         }
         self.fullscreen = false;
+        self.page_fullscreen = false;
         self.apply_fullscreen()
     }
 
@@ -506,8 +520,9 @@ impl App {
 
     fn apply_fullscreen(&self) -> wry::Result<()> {
         let TabFactory { window, shell, .. } = &*self.factory;
-        if window.fullscreen().is_some() != self.fullscreen {
-            window.set_fullscreen(self.fullscreen.then_some(Fullscreen::Borderless(None)));
+        let fullscreen = self.is_fullscreen();
+        if window.fullscreen().is_some() != fullscreen {
+            window.set_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)));
             shell.set_visible(self.shell_visible())?;
         }
         self.layout()

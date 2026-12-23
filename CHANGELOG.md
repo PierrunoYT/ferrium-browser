@@ -15,6 +15,7 @@ Notable changes to Ferrium are listed here. The format follows
 
 - On Windows, the address you typed stays in the address bar while the page loads. Before, the address of
   the previous page came back until the new site answered.
+- On Windows, leaving a fullscreen video no longer ends the fullscreen of the browser (F11).
 
 ## [0.1.0] - 2026-12-23
 
