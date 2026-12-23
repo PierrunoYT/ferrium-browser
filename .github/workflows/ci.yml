@@ -122,10 +122,15 @@ jobs:
         run: |
           sudo apt-get install -y ./target/installer/ferrium.deb
           xvfb-run -a ferrium https://example.com &
-          sleep 15
-          # An error message also keeps Ferrium running, but only pages run in the sandbox.
+          # Without a desktop, Ferrium first waits about 30 seconds for desktop services.
+          # An error message also keeps it running, but only pages run in the sandbox.
+          for i in {1..60}; do
+            pgrep -f '/bwrap .*WebKitWebProcess' && break
+            sleep 1
+          done
+          sleep 5
           pgrep -x ferrium
-          pgrep -x bwrap
+          pgrep -f '/bwrap .*WebKitWebProcess'
           pkill -x ferrium
           sudo apt-get remove -y ferrium
           test ! -e /usr/bin/ferrium
@@ -157,9 +162,14 @@ jobs:
             exit 1
           fi
           xvfb-run -a ferrium https://example.com &
-          sleep 15
+          # Without a desktop, Ferrium first waits about 30 seconds for desktop services.
+          for i in {1..60}; do
+            pgrep -f '/bwrap .*WebKitWebProcess' && break
+            sleep 1
+          done
+          sleep 5
           pgrep -x ferrium
-          pgrep -x bwrap
+          pgrep -f '/bwrap .*WebKitWebProcess'
           pkill -x ferrium
           sudo apt-get remove -y ferrium
           test ! -e /etc/apparmor.d/ferrium
