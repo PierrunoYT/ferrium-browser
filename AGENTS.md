@@ -36,7 +36,8 @@ end the process yourself.
 |`src/start.rs`|Building the start page|
 | `src/shell.html` | Tab strip and toolbar |
 |`src/start.html`|Start page, loaded as a `data:` address|
-|`src/blocker.rs`, `src/engine.rs`, `src/page.js`|Ad blocker: lists, and what runs inside pages|
+|`src/blocker.rs`, `src/directives.rs`|Ad blocker: settings and filter lists|
+|`src/engine.rs`, `src/page.js`, `src/watcher.js`|What the ad blocker runs inside pages|
 |`assets/ublock/`|Scripts of uBlock Origin, converted for the `adblock` crate|
 | `build.rs` | Renders `assets/logo.svg` to the icon of each system |
 | `installer/` | Windows installer, macOS disk image and Debian package |
@@ -48,7 +49,8 @@ that websites cannot reach them. It is in front of the pages and becomes higher 
 ## Rules that are easy to break
 
 - **Never give page webviews an IPC handler.** Only the toolbar may send commands. Anything a website
-  can call could control the browser.
+  can call could control the browser. The ad blocker asks pages instead, as `next_names` does, and treats
+  the answers as untrusted.
 - **Never create or drop a webview inside a WebView2 callback.** It can deadlock. Send a `UserEvent`
   and do the work in the event loop.
 - **Always complete the deferral of a new-window request**, also on errors. The opening page is blocked

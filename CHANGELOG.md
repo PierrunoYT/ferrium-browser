@@ -21,6 +21,8 @@ Notable changes to Ferrium are listed here. The format follows
   sites, and gets around many sites that object to ad blockers. The shield in the address bar allows ads on a
   site, and "Ad blocking" next to the bookmarks and history turns it off everywhere. Ferrium checks for new
   lists every day; the README says where they come from.
+- Ferrium stops popups that the filter lists name, even if you clicked. On Windows, it shows a notice in place
+  of a page that they name, and removes the parts of an address that only serve tracking.
 - Ctrl+Shift+T (⇧⌘T on macOS) reopens the tab you closed last, and then the ones before it.
 
 ### Changed

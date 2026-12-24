@@ -4,7 +4,24 @@
 
 // Runs in web pages, before their own scripts. Applies the rules of the ad blocker that need more than
 // CSS, such as hiding whatever contains a certain text. `rules` has the format of the `adblock` crate.
-(css, rules) => {
+// `policies` are Content Security Policies, separated by commas.
+(css, rules, policies) => {
+  if (policies) {
+    const add = () => {
+      for (const policy of document.head ? policies.split(",") : []) {
+        const meta = document.createElement("meta");
+        meta.httpEquiv = "Content-Security-Policy";
+        meta.content = policy;
+        document.head.prepend(meta);
+      }
+      return document.head !== null;
+    };
+    // The parser lets observers run before the first script of the page.
+    if (!add()) {
+      new MutationObserver((_, observer) => { if (add()) observer.disconnect(); })
+        .observe(document, { childList: true, subtree: true });
+    }
+  }
   const unquote = text => text.replace(/^(["'])(.*)\1$/s, "$2");
   // The text to look for, or a regular expression between slashes.
   const matcher = (text, whole = false) => {

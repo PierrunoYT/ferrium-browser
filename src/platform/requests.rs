@@ -17,38 +17,33 @@ use std::{
 
 use adblock::{Engine, lists::RuleTypes, request::Request};
 use base64::{Engine as _, prelude::BASE64_STANDARD};
+use serde_json::{Value, json};
 use tao::event_loop::EventLoopProxy;
 use url::Url;
 use webview2_com::{
-    AddScriptToExecuteOnDocumentCreatedCompletedHandler, DOMContentLoadedEventHandler,
-    ExecuteScriptCompletedHandler,
-    Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    AddScriptToExecuteOnDocumentCreatedCompletedHandler, CallDevToolsProtocolMethodCompletedHandler,
+    DOMContentLoadedEventHandler, Microsoft::Web::WebView2::Win32::*, NavigationStartingEventHandler,
     WebResourceRequestedEventHandler, take_pwstr,
 };
 use windows::{
     Win32::{System::Threading::CREATE_NO_WINDOW, UI::Shell::SHCreateMemStream},
-    core::{HSTRING, Interface, PWSTR, w},
+    core::{HSTRING, Interface, PCWSTR, PWSTR, w},
 };
 
 use crate::{
     UserEvent,
     blocker::{Blocker, ListText},
-    engine::{self, hiding_css, quote},
+    engine,
 };
 
 pub type Filter = Engine;
 pub type PreparedList = Engine;
 
-/// The names of all classes and ids in the page. The website may give wrong ones, so only use them to look
-/// up what to hide.
-const NAMES_SCRIPT: &str = "(() => {
-    const classes = new Set, ids = new Set;
-    for (const element of document.querySelectorAll('[class], [id]')) {
-        element.classList.forEach(name => classes.add(name));
-        if (typeof element.id === 'string' && element.id) ids.add(element.id);
-    }
-    return [[...classes], [...ids]];
-})()";
+/// Makes an object whose `next` hides what matches the given selectors, and then waits for new classes and
+/// ids in the page. The website may give wrong ones, so only use them to look up what to hide.
+const WATCHER: &str = include_str!("../watcher.js");
+/// Shown in place of a page that the lists block. It has the address of that page, so the shield allows it.
+const BLOCKED_PAGE: &str = include_str!("../blocked.html");
 
 pub fn prepare_list(lists: Vec<ListText>) -> PreparedList {
     engine::build(&lists, RuleTypes::All)
@@ -56,6 +51,10 @@ pub fn prepare_list(lists: Vec<ListText>) -> PreparedList {
 
 pub fn install_list(blocker: &Rc<Blocker>, list: PreparedList, _proxy: &EventLoopProxy<UserEvent>) {
     *blocker.filter.borrow_mut() = Some(list);
+}
+
+pub fn engine(filter: &Filter) -> &Engine {
+    filter
 }
 
 /// Windows has had `curl` since version 1803. The full path keeps other programs of that name out.
@@ -88,7 +87,6 @@ impl TabBlocker {
 pub fn attach(webview: &ICoreWebView2, blocker: &Rc<Blocker>) -> windows::core::Result<TabBlocker> {
     let mut token = 0;
     unsafe {
-        // Never block the page itself, only what it loads.
         let page = Rc::new(RefCell::new(String::new()));
         let next_page = page.clone();
         let tab = TabBlocker { blocker: blocker.clone(), scripts: Rc::default() };
@@ -140,25 +138,40 @@ pub fn attach(webview: &ICoreWebView2, blocker: &Rc<Blocker>) -> windows::core::
                 let url = take_pwstr(url);
                 let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
                 args.ResourceContext(&mut context)?;
-                if context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT && url == *page.borrow() {
-                    return Ok(());
-                }
-                let response = match judge(&requests, &source(&webview)?, &url, context) {
+                let is_page = context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT && url == *page.borrow();
+                let verdict = if is_page {
+                    judge(&requests, &url, &url, "document")
+                } else {
+                    judge(&requests, &source(&webview)?, &url, kind(context))
+                };
+                let response = match verdict {
                     Verdict::Allow => return Ok(()),
+                    Verdict::Block if is_page => {
+                        let stream = SHCreateMemStream(Some(BLOCKED_PAGE.as_bytes()));
+                        let headers = w!("Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store");
+                        environment.CreateWebResourceResponse(stream.as_ref(), 403, w!("Blocked"), headers)?
+                    }
+                    Verdict::Redirect(url) => {
+                        let mut method = PWSTR::null();
+                        request.Method(&mut method)?;
+                        // Others may carry data, which the server expects at the original address.
+                        if take_pwstr(method) != "GET" {
+                            return Ok(());
+                        }
+                        let headers = format!(
+                            "Location: {url}\r\nCache-Control: no-store\r\n{}",
+                            access_headers(&request)?
+                        );
+                        let headers = HSTRING::from(headers);
+                        environment.CreateWebResourceResponse(None, 307, w!("Redirect"), &headers)?
+                    }
                     Verdict::Block => {
                         environment.CreateWebResourceResponse(None, 403, w!("Blocked"), w!(""))?
                     }
                     Verdict::Replace { kind, content } => {
-                        // Lets scripts read the answer to a request to another site.
-                        let mut origin = PWSTR::null();
-                        let origin = match request.Headers()?.GetHeader(w!("Origin"), &mut origin) {
-                            Ok(()) => take_pwstr(origin),
-                            Err(_) => "*".to_owned(),
-                        };
                         let headers = HSTRING::from(format!(
-                            "Content-Type: {kind}\r\nCache-Control: no-store\r\n\
-                             Access-Control-Allow-Origin: {origin}\r\n\
-                             Access-Control-Allow-Credentials: true"
+                            "Content-Type: {kind}\r\nCache-Control: no-store\r\n{}",
+                            access_headers(&request)?
                         ));
                         let stream = SHCreateMemStream(Some(&content));
                         environment.CreateWebResourceResponse(stream.as_ref(), 200, w!("OK"), &headers)?
@@ -173,14 +186,7 @@ pub fn attach(webview: &ICoreWebView2, blocker: &Rc<Blocker>) -> windows::core::
         let hiding = blocker.clone();
         webview.cast::<ICoreWebView2_2>()?.add_DOMContentLoaded(
             &DOMContentLoadedEventHandler::create(Box::new(move |webview, _| {
-                webview.map_or(Ok(()), |webview| hide_by_name(webview, hiding.clone()))
-            })),
-            &mut token,
-        )?;
-        let hiding = blocker.clone();
-        webview.add_NavigationCompleted(
-            &NavigationCompletedEventHandler::create(Box::new(move |webview, _| {
-                webview.map_or(Ok(()), |webview| hide_by_name(webview, hiding.clone()))
+                webview.map_or(Ok(()), |webview| watch_names(webview, hiding.clone()))
             })),
             &mut token,
         )?;
@@ -266,17 +272,23 @@ enum Verdict {
     Block,
     /// Answers with this instead of asking the server.
     Replace { kind: String, content: Vec<u8> },
+    /// Loads this address, which lacks the parameters that only serve tracking.
+    Redirect(String),
 }
 
-fn judge(
-    blocker: &Blocker,
-    page: &str,
-    url: &str,
-    context: COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
-) -> Verdict {
-    let filter = blocker.filter.borrow();
-    let Some(engine) = &*filter else { return Verdict::Allow };
-    let kind = match context {
+/// Lets scripts read the answer to a request to another site.
+fn access_headers(request: &ICoreWebView2WebResourceRequest) -> windows::core::Result<String> {
+    let mut origin = PWSTR::null();
+    let origin = match unsafe { request.Headers()?.GetHeader(w!("Origin"), &mut origin) } {
+        Ok(()) => take_pwstr(origin),
+        Err(_) => "*".to_owned(),
+    };
+    Ok(format!("Access-Control-Allow-Origin: {origin}\r\nAccess-Control-Allow-Credentials: true"))
+}
+
+/// What the filter lists call a kind of request.
+fn kind(context: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> &'static str {
+    match context {
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT => "subdocument",
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET => "stylesheet",
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE => "image",
@@ -288,14 +300,19 @@ fn judge(
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING => "ping",
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET => "websocket",
         _ => "other",
-    };
+    }
+}
+
+fn judge(blocker: &Blocker, page: &str, url: &str, kind: &str) -> Verdict {
+    let filter = blocker.filter.borrow();
+    let Some(engine) = &*filter else { return Verdict::Allow };
     if !blocker.is_active_on(page) {
         return Verdict::Allow;
     }
     let Ok(request) = Request::new(url, page, kind, "") else { return Verdict::Allow };
     let result = engine.check_network_request(&request);
     if !result.should_block() {
-        return Verdict::Allow;
+        return result.rewritten_url.map_or(Verdict::Allow, Verdict::Redirect);
     }
     result.redirect.and_then(|address| read_data(&address)).unwrap_or(Verdict::Block)
 }
@@ -306,18 +323,38 @@ fn read_data(address: &str) -> Option<Verdict> {
     Some(Verdict::Replace { kind: kind.to_owned(), content: BASE64_STANDARD.decode(content).ok()? })
 }
 
-fn hide_by_name(webview: ICoreWebView2, blocker: Rc<Blocker>) -> windows::core::Result<()> {
+/// Hides elements by their class or id for as long as the page is open.
+fn watch_names(webview: ICoreWebView2, blocker: Rc<Blocker>) -> windows::core::Result<()> {
     if !blocker.is_active_on(&source(&webview)?) {
         return Ok(());
     }
     let target = webview.clone();
-    let hide_names = ExecuteScriptCompletedHandler::create(Box::new(move |result, names| {
-        result?;
-        // The page may be another one by now.
+    call_devtools(&webview, w!("Runtime.evaluate"), json!({ "expression": WATCHER }), move |answer| {
+        let Some(watcher) = answer["result"]["objectId"].as_str() else { return Ok(()) };
+        next_names(target, blocker, watcher.to_owned(), Vec::new())
+    })
+}
+
+/// Hides what matches the selectors, and then what else turns up. The page cannot call Ferrium: this asks
+/// it, and the answer arrives when there is something new. After the page is gone, the call fails.
+fn next_names(
+    webview: ICoreWebView2,
+    blocker: Rc<Blocker>,
+    watcher: String,
+    selectors: Vec<String>,
+) -> windows::core::Result<()> {
+    let parameters = json!({
+        "objectId": watcher,
+        "functionDeclaration": "function(selectors) { return this.next(selectors); }",
+        "arguments": [{ "value": selectors }],
+        "awaitPromise": true,
+        "returnByValue": true,
+    });
+    let target = webview.clone();
+    call_devtools(&webview, w!("Runtime.callFunctionOn"), parameters, move |mut answer| {
+        let names = serde_json::from_value(answer["result"]["value"].take());
+        let Ok((classes, ids)): Result<(Vec<String>, Vec<String>), _> = names else { return Ok(()) };
         let page = source(&target)?;
-        let Ok((classes, ids)) = serde_json::from_str::<(Vec<String>, Vec<String>)>(&names) else {
-            return Ok(());
-        };
         let selectors = {
             let filter = blocker.filter.borrow();
             let (Some(engine), true) = (&*filter, blocker.is_active_on(&page)) else { return Ok(()) };
@@ -327,29 +364,25 @@ fn hide_by_name(webview: ICoreWebView2, blocker: Rc<Blocker>) -> windows::core::
             }
             engine.hidden_class_id_selectors(classes, ids, &site.exceptions)
         };
-        hide(&target, selectors)
-    }));
-    unsafe { webview.ExecuteScript(&HSTRING::from(NAMES_SCRIPT), &hide_names) }
+        next_names(target, blocker, watcher, selectors)
+    })
 }
 
-fn hide(
+/// Calls a method of the DevTools protocol. `done` does not run if that fails.
+fn call_devtools(
     webview: &ICoreWebView2,
-    selectors: impl IntoIterator<Item = String>,
+    method: PCWSTR,
+    parameters: Value,
+    done: impl FnOnce(Value) -> windows::core::Result<()> + 'static,
 ) -> windows::core::Result<()> {
-    let css = hiding_css(selectors);
-    if css.is_empty() {
-        return Ok(());
-    }
-    let css = quote(&css);
-    let script = format!(
-        "(css => {{
-            const sheet = new CSSStyleSheet;
-            sheet.replaceSync(css);
-            document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
-        }})({css})"
-    );
-    let ignore = ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(())));
-    unsafe { webview.ExecuteScript(&HSTRING::from(script), &ignore) }
+    let completed = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |result, answer| {
+        match (result, serde_json::from_str(&answer)) {
+            (Ok(()), Ok(answer)) => done(answer),
+            _ => Ok(()),
+        }
+    }));
+    let parameters = HSTRING::from(parameters.to_string());
+    unsafe { webview.CallDevToolsProtocolMethod(method, &parameters, &completed) }
 }
 
 fn source(webview: &ICoreWebView2) -> windows::core::Result<String> {
@@ -373,12 +406,13 @@ mod tests {
     fn blocks_what_the_list_names_unless_the_site_is_allowed() {
         let folder = env::temp_dir().join(format!("ferrium-requests-{}", std::process::id()));
         let blocker = Blocker::open(&folder);
-        let script = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT;
         let page = "https://news.test/";
-        let judge = |page, url| judge(&blocker, page, url, script);
+        let judge = |page, url| judge(&blocker, page, url, "script");
         assert_eq!(judge(page, "https://ads.test/a.js"), Verdict::Allow);
 
-        let list = "||ads.test^$third-party\n@@||ads.test/fine.js\n||ads.test/lib.js$script,redirect=noop.js";
+        let list = "||ads.test^$third-party\n@@||ads.test/fine.js\n||ads.test/lib.js$script,redirect=noop.js\n\
+                    ||bad.test^$document\n*$popup,domain=news.test,to=popads.test\n\
+                    ||shop.test^$removeparam=utm";
         *blocker.filter.borrow_mut() = Some(prepare_list(vec![(list.into(), false)]));
         assert_eq!(judge(page, "https://ads.test/a.js"), Verdict::Block);
         assert_eq!(judge(page, "https://ads.test/fine.js"), Verdict::Allow);
@@ -391,8 +425,16 @@ mod tests {
             "{replaced:?}"
         );
 
+        let open = |url| super::judge(&blocker, url, url, "document");
+        assert_eq!(open("https://bad.test/"), Verdict::Block);
+        assert_eq!(open("https://ads.test/"), Verdict::Allow);
+        assert_eq!(open("https://shop.test/?a=1&utm=2"), Verdict::Redirect("https://shop.test/?a=1".into()));
+        assert!(blocker.blocks_popup(page, "https://popads.test/x"));
+        assert!(!blocker.blocks_popup(page, "https://login.test/x"));
+
         blocker.allow(page).unwrap();
         assert_eq!(judge(page, "https://ads.test/a.js"), Verdict::Allow);
+        assert!(!blocker.blocks_popup(page, "https://popads.test/x"));
         std::fs::remove_dir_all(folder).unwrap();
     }
 }

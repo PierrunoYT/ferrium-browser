@@ -344,12 +344,17 @@ pub fn attach_tab(
         // wry's own handler runs first and blocks every popup. Popups the user asked for become
         // tabs; the deferral keeps `window.opener` working, which sign-in popups rely on.
         let events = proxy.clone();
+        let blocker = blocker.clone();
         webview.add_NewWindowRequested(
-            &NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
-                let Some(args) = args else { return Ok(()) };
+            &NewWindowRequestedEventHandler::create(Box::new(move |webview, args| {
+                let (Some(webview), Some(args)) = (webview, args) else { return Ok(()) };
                 let mut user_initiated = BOOL::default();
                 args.IsUserInitiated(&mut user_initiated)?;
-                if user_initiated.as_bool() {
+                let (mut page, mut url) = (PWSTR::null(), PWSTR::null());
+                webview.Source(&mut page)?;
+                args.Uri(&mut url)?;
+                let blocked = blocker.blocks_popup(&take_pwstr(page), &take_pwstr(url));
+                if user_initiated.as_bool() && !blocked {
                     let deferral = args.GetDeferral()?;
                     let request = PopupRequest { args, deferral };
                     let _ = events.send_event(UserEvent::NewWindow(request));

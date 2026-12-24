@@ -23,9 +23,9 @@ pub use linux::*;
 #[cfg(target_os = "macos")]
 pub use macos::*;
 #[cfg(windows)]
-pub use requests::{Filter, PreparedList, curl, install_list, prepare_list};
+pub use requests::{Filter, PreparedList, curl, engine, install_list, prepare_list};
 #[cfg(not(windows))]
-pub use rules::{Filter, PreparedList, curl, prepare_list};
+pub use rules::{Filter, PreparedList, curl, engine, prepare_list};
 #[cfg(windows)]
 pub use windows::*;
 

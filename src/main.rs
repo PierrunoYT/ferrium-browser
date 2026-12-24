@@ -358,7 +358,11 @@ impl TabFactory {
         #[cfg(not(windows))]
         {
             let factory = self.clone();
-            builder = builder.with_new_window_req_handler(move |_, features| {
+            builder = builder.with_new_window_req_handler(move |url, features| {
+                let page = platform::opening_page(&features.opener);
+                if page.is_some_and(|page| factory.blocker.blocks_popup(&page, &url)) {
+                    return wry::NewWindowResponse::Deny;
+                }
                 match factory.build(None, Some(features.opener)) {
                     Ok(tab) => {
                         let response = platform::popup_response(tab.webview());

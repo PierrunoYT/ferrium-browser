@@ -189,6 +189,11 @@ pub fn choose_download_path(path: &mut PathBuf) {
     }
 }
 
+/// The address of the page that opens a popup.
+pub fn opening_page(opener: &Opener) -> Option<String> {
+    opener.webview.uri().map(Into::into)
+}
+
 pub fn popup_response(tab: &WebView) -> NewWindowResponse {
     NewWindowResponse::Create { webview: tab.webview() }
 }

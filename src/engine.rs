@@ -4,7 +4,7 @@
 
 //! What the ad blocker runs inside pages, on every system.
 
-use adblock::{Engine, lists::RuleTypes, resources::Resource};
+use adblock::{Engine, lists::RuleTypes, request::Request, resources::Resource};
 
 use crate::blocker::{ListText, parse_lists};
 
@@ -24,13 +24,16 @@ pub fn build(lists: &[ListText], rule_types: RuleTypes) -> Engine {
 /// before the scripts of the page, and does nothing on other hosts.
 pub fn page_script(engine: &Engine, url: &str, host: &str) -> String {
     let resources = engine.url_cosmetic_resources(url);
+    let request = Request::new(url, url, "document", "").ok();
+    let policies = request.and_then(|request| engine.get_csp_directives(&request)).unwrap_or_default();
     // uBlock Origin gives its scriptlets the empty object, too.
     format!(
-        "(() => {{\nif (location.hostname !== {}) return;\n({PAGE_SCRIPT})({}, [{}]);\n\
+        "(() => {{\nif (location.hostname !== {}) return;\n({PAGE_SCRIPT})({}, [{}], {});\n\
          const scriptletGlobals = {{}};\n{}}})()",
         quote(host),
         quote(&hiding_css(resources.hide_selectors)),
         Vec::from_iter(resources.procedural_actions).join(","),
+        quote(&policies),
         resources.injected_script,
     )
 }

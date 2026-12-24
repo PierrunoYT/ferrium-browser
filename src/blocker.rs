@@ -17,13 +17,14 @@ use std::{
 use adblock::{
     FilterSet,
     lists::{ParseOptions, RuleTypes},
+    request::Request,
     resources::PermissionMask,
 };
 use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::{
-    directives::apply_conditions,
+    directives::translate,
     platform,
     profile::{lock, replace_file},
 };
@@ -195,6 +196,16 @@ impl Blocker {
                 .is_some_and(|host| !settings.allowed_sites.iter().any(|site| belongs_to(&host, site)))
     }
 
+    /// Whether to keep the page from opening a popup with this address.
+    pub fn blocks_popup(&self, page: &str, url: &str) -> bool {
+        self.is_active_on(page)
+            && self.filter.borrow().as_ref().is_some_and(|filter| {
+                Request::new(url, page, "popup", "").is_ok_and(|request| {
+                    platform::engine(filter).check_network_request(&request).should_block()
+                })
+            })
+    }
+
     pub fn enable(&self, enabled: bool) -> io::Result<()> {
         // Turning it on may need the list right away.
         self.next_check.set(Instant::now());
@@ -348,7 +359,7 @@ fn read_lists(folder: &Path) -> Vec<ListText> {
         let file = folder.join(list.file);
         let text = fs::read(&file).ok()?;
         match String::from_utf8(text) {
-            Ok(text) if is_list(&text) => Some((apply_conditions(&text), list.trusted)),
+            Ok(text) if is_list(&text) => Some((translate(&text), list.trusted)),
             _ => {
                 let _ = fs::remove_file(file);
                 None

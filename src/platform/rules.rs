@@ -37,6 +37,10 @@ pub struct Filter {
     pub engine: Engine,
 }
 
+pub fn engine(filter: &Filter) -> &Engine {
+    &filter.engine
+}
+
 pub struct PreparedList {
     engine: Engine,
     /// Missing if WebKit has compiled these lists before.

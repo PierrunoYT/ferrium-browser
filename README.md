@@ -181,7 +181,8 @@ cargo test
 | `src/history.rs` | Visited pages, and suggestions for the address bar |
 | `src/blocker.rs` | Ad blocking: settings and filter lists |
 | `src/directives.rs` | Conditions in filter lists |
-| `src/engine.rs`, `src/page.js` | What the ad blocker runs inside pages |
+| `src/engine.rs`, `src/page.js`, `src/watcher.js` | What the ad blocker runs inside pages |
+| `src/blocked.html` | Notice in place of a blocked page, on Windows |
 | `assets/ublock/` | The scripts of uBlock Origin, and the program that converts them |
 | `src/profile.rs` | What the files in the browser profile share |
 | `src/start.rs` | Building the start page |

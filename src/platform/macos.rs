@@ -304,6 +304,11 @@ fn menu(commands: &mut Vec<(MenuId, Command)>) -> muda::Result<Menu> {
     Menu::with_items(&[&app, &file, &edit, &view, &history, &bookmarks, &window])
 }
 
+/// The address of the page that opens a popup.
+pub fn opening_page(opener: &Opener) -> Option<String> {
+    address(&opener.webview)
+}
+
 pub fn popup_response(tab: &WebView) -> NewWindowResponse {
     NewWindowResponse::Create { webview: Retained::into_super(tab.webview()) }
 }
