@@ -27,9 +27,9 @@ use tao::{
     window::{Icon, Window, WindowBuilder},
 };
 use webkit2gtk::{
-    FindControllerExt, FindOptions, GeolocationPermissionRequest, LoadEvent, NavigationPolicyDecision,
-    NavigationPolicyDecisionExt, NotificationPermissionRequest, PermissionRequest, PermissionRequestExt,
-    PolicyDecisionExt, PolicyDecisionType, ResponsePolicyDecision, ResponsePolicyDecisionExt,
+    BackForwardListExt, FindControllerExt, FindOptions, GeolocationPermissionRequest, LoadEvent, NavigationPolicyDecision,
+    NavigationPolicyDecisionExt, NavigationType, NotificationPermissionRequest, PermissionRequest,
+    PermissionRequestExt, PolicyDecision, PolicyDecisionExt, PolicyDecisionType, ResponsePolicyDecision, ResponsePolicyDecisionExt,
     URIRequestExt, URIResponseExt, UserContentInjectedFrames, UserContentManager, UserContentManagerExt,
     UserMediaPermissionRequest, UserMediaPermissionRequestExt, UserScript, UserScriptInjectionTime,
     WebContextExt, WebViewExt, ffi,
@@ -40,10 +40,13 @@ use wry::{
 };
 
 use super::{
-    rules::{Installation, NamedRules, PreparedList, TabScripts, new_scripts},
+    rules::{
+        Installation, NamedRules, PreparedList, TabScripts, Verdict, direction, judge_page, new_scripts,
+        open_from_page,
+    },
     shortcuts::{Key, Modifiers, shortcut},
 };
-use crate::{FindQuery, SHELL_HEIGHT, TabId, UserEvent, blocker::Blocker};
+use crate::{FindQuery, SHELL_HEIGHT, TabId, UserEvent, blocker::Blocker, engine};
 
 pub const START_HINT: &str = "It needs WebKitGTK 4.1 and user namespaces. See the README.";
 const ICON: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/icon.rgba"));
@@ -55,6 +58,9 @@ pub type Opener = NewWindowOpener;
 
 /// The key of the `Content` that a webview uses.
 const CONTENT: &str = "ferrium-content";
+
+/// Where scripts run that the page must not change.
+const WORLD: &str = "ferrium";
 
 /// What the ad blocker adds to the pages of a tab.
 pub struct Hooks {
@@ -73,6 +79,8 @@ impl Drop for Hooks {
 struct Content {
     manager: UserContentManager,
     scripts: TabScripts,
+    /// Whether a page has opened the tab.
+    is_popup: bool,
 }
 
 impl Content {
@@ -189,6 +197,7 @@ impl Host {
         opener: Option<Opener>,
     ) -> wry::Result<WebView> {
         let shared = opener.as_ref().and_then(|opener| Content::of(&opener.webview));
+        let shared = shared.map(|content| Content { is_popup: true, ..content });
         if let Some(opener) = opener {
             builder = builder.with_related_view(opener.webview);
         }
@@ -196,7 +205,7 @@ impl Host {
         let webview = tab.webview();
         let own = || {
             let manager = webview.user_content_manager().expect("wry gives each webview its manager");
-            Content { manager, scripts: TabScripts::default() }
+            Content { manager, scripts: TabScripts::default(), is_popup: false }
         };
         unsafe { webview.set_data(CONTENT, shared.unwrap_or_else(own)) };
         Ok(tab)
@@ -302,7 +311,21 @@ pub fn attach_tab(
     let content = Content::of(&webview).expect("`build_tab` sets it");
     let (frame_content, frame_blocker) = (content.clone(), blocker.clone());
     let (page_content, blocker) = (content.clone(), blocker.clone());
+    // The address of a blocked page whose notice is about to load, so that this is not blocked, too.
+    let notice = Rc::new(RefCell::new(None::<String>));
+    let shown = notice.clone();
+    // Whether the first address of the tab comes from the page that has opened it.
+    let is_opening = Rc::new(Cell::new(content.is_popup));
+    let opened = is_opening.clone();
+    // The entry of the page on screen in the history.
+    let on_screen = Rc::new(RefCell::new(None));
+    let shown_item = on_screen.clone();
     webview.connect_load_changed(move |webview, event| {
+        if event == LoadEvent::Committed {
+            *shown.borrow_mut() = None;
+            opened.set(false);
+            *shown_item.borrow_mut() = webview.back_forward_list().and_then(|history| history.current_item());
+        }
         if matches!(event, LoadEvent::Started | LoadEvent::Redirected)
             && let Some(url) = webview.uri()
         {
@@ -354,15 +377,61 @@ pub fn attach_tab(
         false
     });
 
-    // WebKitGTK ignores files it cannot show unless told to download them.
+    let events = proxy.clone();
     webview.connect_decide_policy(move |webview, decision, kind| {
+        let block = |url: &str| {
+            decision.ignore();
+            *notice.borrow_mut() = Some(url.to_owned());
+            let _ = events.send_event(UserEvent::Failed(id, url.to_owned()));
+            webview.load_alternate_html(engine::BLOCKED_PAGE, url, Some(url));
+            true
+        };
         if kind == PolicyDecisionType::NavigationAction {
-            let decision = decision.downcast_ref::<NavigationPolicyDecision>();
-            let request = decision.and_then(|decision| decision.navigation_action()?.request());
+            let navigation = decision.downcast_ref::<NavigationPolicyDecision>();
+            let Some(action) = navigation.and_then(|navigation| navigation.navigation_action()) else {
+                return false;
+            };
+            let Some(request) = action.request() else { return false };
+            let (Some(page), Some(url)) = (webview.uri(), request.uri()) else { return false };
             // Also called for the page itself, which starts over with its own script.
-            if let (Some(page), Some(url)) = (webview.uri(), request.and_then(|request| request.uri())) {
-                add_scripts(&frame_content, &frame_blocker, &page, &url);
-            }
+            add_scripts(&frame_content, &frame_blocker, &page, &url);
+
+            // WebKitGTK does not tell whether this is for the page or for a frame. It gives the tab the
+            // address beforehand if Ferrium asked for it.
+            let verdict = judge_page(&frame_blocker, &url);
+            let is_get = request.http_method().is_none_or(|method| method == "GET");
+            return match verdict {
+                Verdict::Block if page == url => {
+                    let history = webview.back_forward_list();
+                    let history = history.filter(|_| action.navigation_type() == NavigationType::BackForward);
+                    let next = history.and_then(|history| {
+                        let is_shown = |index| Some(history.nth_item(index)? == *on_screen.borrow().as_ref()?);
+                        history.nth_item(direction(is_shown)?)
+                    });
+                    let Some(next) = next else { return block(&url) };
+                    decision.ignore();
+                    webview.go_to_back_forward_list_item(&next);
+                    true
+                }
+                Verdict::Clean(clean) if page == url && is_get => {
+                    decision.ignore();
+                    if is_opening.get() {
+                        let script = open_from_page(&clean);
+                        let cancellable = gio::Cancellable::NONE;
+                        webview.evaluate_javascript(&script, Some(WORLD), None, cancellable, |_| {});
+                    } else {
+                        webview.load_uri(&clean);
+                    }
+                    true
+                }
+                Verdict::Clean(clean)
+                    if is_get && action.navigation_type() == NavigationType::LinkClicked =>
+                {
+                    follow_clean_link(webview, decision, &url, &clean);
+                    true
+                }
+                _ => false,
+            };
         }
         if kind != PolicyDecisionType::Response {
             return false;
@@ -370,18 +439,57 @@ pub fn attach_tab(
         let Some(response) = decision.downcast_ref::<ResponsePolicyDecision>() else {
             return false;
         };
+        // WebKitGTK ignores files it cannot show unless told to download them.
         let download = !response.is_mime_type_supported()
             || response.response().is_some_and(|response| is_attachment(&response));
         if download {
             decision.download();
+            return true;
         }
-        download
+        // Only now is it certain which page follows a link.
+        if response.is_main_frame_main_resource()
+            && let Some(url) = response.request().and_then(|request| request.uri())
+        {
+            let is_notice = notice.borrow().as_deref() == Some(&*url);
+            if !is_notice && judge_page(&frame_blocker, &url) == Verdict::Block {
+                return block(&url);
+            }
+            if !frame_content.scripts.borrow().is_for(id, &url) {
+                set_filter(id, &frame_content, &frame_blocker, &url);
+            }
+        }
+        false
     });
     // WebKitGTK denies every request unless told otherwise.
     webview.connect_permission_request(move |webview, request| {
         ask_permission(webview, request, host.borrow().as_deref())
     });
     Ok(Hooks { id, content })
+}
+
+/// Follows a link without the parameters that only serve tracking. If the link may be in a frame, it stays as
+/// it is, as this would open it in place of the whole page.
+fn follow_clean_link(webview: &webkit2gtk::WebView, decision: &PolicyDecision, url: &str, clean: &str) {
+    // A click gives the link the focus.
+    let script = format!(
+        "(() => {{
+          const link = document.activeElement;
+          if (!(link instanceof HTMLAnchorElement) || link.href !== {} || link.referrerPolicy
+            || !['', '_self'].includes(link.target) || link.relList.contains('noreferrer')) throw 0;
+          {};
+        }})()",
+        engine::quote(url),
+        open_from_page(clean),
+    );
+    let decision = decision.clone();
+    webview.evaluate_javascript(&script, Some(WORLD), None, gio::Cancellable::NONE, move |followed| {
+        if followed.is_ok() { decision.ignore() } else { decision.use_() }
+    });
+}
+
+/// WebKitGTK does not tell how much it blocks.
+pub fn blocked_requests(_hooks: &Hooks) -> Option<u32> {
+    None
 }
 
 /// Compiled rules. The bindings leave them out.
@@ -459,7 +567,7 @@ pub fn restore_filter(tab: &WebView, hooks: &Hooks, blocker: &Blocker, page: &st
 }
 
 fn set_filter(id: TabId, content: &Content, blocker: &Blocker, page: &str) {
-    let Content { manager, scripts } = content;
+    let Content { manager, scripts, .. } = content;
     manager.remove_all_filters();
     if let Some(filter) = &*blocker.filter.borrow()
         && blocker.is_active_on(page)

@@ -194,8 +194,8 @@ enum UserEvent {
     /// A tab started to load this address.
     #[cfg(windows)]
     Navigating(TabId, String),
-    /// The ad blocker stopped more requests of a tab.
-    #[cfg(windows)]
+    /// The ad blocker stopped more requests of a tab. WebKitGTK does not tell.
+    #[cfg(not(target_os = "linux"))]
     Blocked(TabId),
     /// WebKit reports another address, maybe of a page that has yet to answer.
     #[cfg(not(windows))]
@@ -1041,7 +1041,7 @@ impl App {
                     self.notify("WebKit cannot use the new filter rules")?;
                 }
             }
-            #[cfg(windows)]
+            #[cfg(not(target_os = "linux"))]
             UserEvent::Blocked(id) => {
                 if self.tabs[self.active].id == id {
                     self.render()?;

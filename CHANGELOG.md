@@ -23,9 +23,9 @@ Notable changes to Ferrium are listed here. The format follows
   lists every day; the README says where they come from.
 - The target in the address bar hides an element of a page that you click, now and on later visits. "Ad
   blocking" lists the rules this makes, and takes your own rules and more filter lists.
-- On Windows, the shield shows how many requests of the page were blocked.
-- Ferrium stops popups that the filter lists name, even if you clicked. On Windows, it shows a notice in place
-  of a page that they name, and removes the parts of an address that only serve tracking.
+- On Windows and macOS, the shield shows how many requests of the page were blocked.
+- Ferrium stops popups that the filter lists name, even if you clicked. It shows a notice in place of a page
+  that they name, and removes the parts of an address that only serve tracking.
 - Ctrl+Shift+T (⇧⌘T on macOS) reopens the tab you closed last, and then the ones before it.
 
 ### Changed
@@ -34,6 +34,7 @@ Notable changes to Ferrium are listed here. The format follows
 
 ### Fixed
 
+- On Linux, the ad blocker also runs its scripts on a page of another site that you open with a link.
 - On Linux, websites run in a sandbox that keeps them away from your files. Before, a website that took over
   the browser through a security hole could read everything you can. Ferrium does not start where the system
   forbids the sandbox; the README explains how to allow it.

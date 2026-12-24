@@ -15,6 +15,8 @@ const RESOURCES: &str = include_str!("../assets/ublock/resources.json");
 const PAGE_SCRIPT: &str = include_str!("page.js");
 /// A function that gives a page Content Security Policies.
 const POLICY_SCRIPT: &str = include_str!("policy.js");
+/// Shown in place of a page that the lists block. It has the address of that page, so the shield allows it.
+pub const BLOCKED_PAGE: &str = include_str!("blocked.html");
 
 pub fn build(lists: &[ListText]) -> Engine {
     let mut engine = Engine::new_with_filter_set(parse_lists(lists, RuleTypes::All, false));
@@ -105,7 +107,7 @@ fn hiding_css(selectors: impl IntoIterator<Item = String>) -> String {
 }
 
 /// Makes a JavaScript string.
-fn quote(text: &str) -> String {
+pub fn quote(text: &str) -> String {
     serde_json::to_string(text).expect("text is serializable")
 }
 

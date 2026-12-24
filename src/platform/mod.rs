@@ -28,7 +28,7 @@ pub use requests::{
     reload_without_cache,
 };
 #[cfg(not(windows))]
-pub use rules::{Filter, PreparedList, blocked_requests, curl, engine, prepare_list};
+pub use rules::{Filter, PreparedList, curl, engine, prepare_list};
 #[cfg(windows)]
 pub use windows::*;
 

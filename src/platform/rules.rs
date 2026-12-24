@@ -18,6 +18,7 @@ use adblock::{
     Engine,
     content_blocking::{CbRule, CbType},
     lists::RuleTypes,
+    request::Request,
 };
 use serde_json::json;
 use tao::event_loop::EventLoopProxy;
@@ -61,9 +62,42 @@ pub fn engine(filter: &Filter) -> &Engine {
     &filter.engine
 }
 
-/// WebKit does not tell how much it blocks.
-pub fn blocked_requests(_hooks: &super::Hooks) -> Option<u32> {
-    None
+/// What to do with a page that a tab is about to load.
+#[derive(Debug, PartialEq)]
+pub enum Verdict {
+    Show,
+    /// Shows a notice in its place.
+    Block,
+    /// Loads this address instead, which lacks the parameters that only serve tracking.
+    Clean(String),
+}
+
+/// The rules of WebKit cannot do this. They only cover what pages load.
+pub fn judge_page(blocker: &Blocker, url: &str) -> Verdict {
+    let filter = blocker.filter.borrow();
+    let Some(Filter { engine, .. }) = filter.as_ref().filter(|_| blocker.is_active_on(url)) else {
+        return Verdict::Show;
+    };
+    let Ok(request) = Request::new(url, url, "document", "get") else { return Verdict::Show };
+    let result = engine.check_network_request(&request);
+    if result.should_block() {
+        return Verdict::Block;
+    }
+    result.rewritten_url.filter(|clean| clean != url).map_or(Verdict::Show, Verdict::Clean)
+}
+
+/// Whether the user goes back (-1) or forward (1) to a page that is blocked, to go past it. Its notice would
+/// become a new entry in the history, and nobody could go back past that. WebKit counts the entries from the
+/// blocked page already. `is_shown` tells whether an entry is the page on screen, or `None` without an entry.
+pub fn direction(is_shown: impl Fn(i32) -> Option<bool>) -> Option<i32> {
+    let is_shown_towards = |step| (1..).map_while(|distance| is_shown(step * distance)).any(|shown| shown);
+    [-1, 1].into_iter().find(|step| is_shown_towards(-step))
+}
+
+/// Makes a script with which a page opens the address itself. The site then still learns that the visit comes
+/// from another one, and gets no more cookies than usual.
+pub fn open_from_page(url: &str) -> String {
+    format!("location.href = {}", engine::quote(url))
 }
 
 pub struct PreparedList {
@@ -330,6 +364,39 @@ mod tests {
         let hiding = convert(&lists, RuleTypes::CosmeticOnly, HIDING, MAX_RULES);
         assert_eq!(kinds(&hiding[0]), ["css-display-none", "ignore-previous-rules"]);
         assert!(hiding[0].json.as_ref().unwrap().contains(r#""if-domain":["*a.test","*b.test"]"#));
+    }
+
+    #[test]
+    fn judges_pages_unless_the_site_is_allowed() {
+        let folder = std::env::temp_dir().join(format!("ferrium-rules-{}", std::process::id()));
+        let blocker = Blocker::open(&folder);
+        let bad = "https://bad.test/";
+        assert_eq!(judge_page(&blocker, bad), Verdict::Show);
+
+        let rules = "||ads.test^$third-party\n||bad.test^$document\n||shop.test^$removeparam=utm";
+        let engine = engine::build(&[(rules.to_owned(), false)]);
+        *blocker.filter.borrow_mut() = Some(Filter { rules: Vec::new(), engine });
+        assert_eq!(judge_page(&blocker, bad), Verdict::Block);
+        // This rule only covers what other sites load.
+        assert_eq!(judge_page(&blocker, "https://ads.test/"), Verdict::Show);
+        let clean = |url: &str| Verdict::Clean(url.to_owned());
+        assert_eq!(judge_page(&blocker, "https://shop.test/?a=1&utm=2"), clean("https://shop.test/?a=1"));
+        assert_eq!(judge_page(&blocker, "https://shop.test/?utm=2&a=1#x"), clean("https://shop.test/?a=1#x"));
+        assert_eq!(judge_page(&blocker, "https://shop.test/?a=1"), Verdict::Show);
+
+        blocker.allow(bad).unwrap();
+        assert_eq!(judge_page(&blocker, bad), Verdict::Show);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn goes_past_blocked_pages_in_the_direction_of_the_user() {
+        let from = |shown: i32, blocked: i32| {
+            direction(|index| (0..5).contains(&(blocked + index)).then_some(blocked + index == shown))
+        };
+        assert_eq!((from(3, 2), from(4, 1)), (Some(-1), Some(-1)));
+        assert_eq!((from(1, 2), from(0, 3)), (Some(1), Some(1)));
+        assert_eq!((from(2, 2), from(9, 2)), (None, None));
     }
 
     #[test]

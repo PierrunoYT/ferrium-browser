@@ -184,7 +184,7 @@ cargo test
 | `src/directives.rs` | Conditions in filter lists |
 | `src/engine.rs`, `src/page.js`, `src/policy.js`, `src/watcher.js` | What the ad blocker runs inside pages |
 | `src/picker.js` | Choosing an element of a page to hide |
-| `src/blocked.html` | Notice in place of a blocked page, on Windows |
+| `src/blocked.html` | Notice in place of a blocked page |
 | `assets/ublock/` | The scripts of uBlock Origin, and the program that converts them |
 | `src/profile.rs` | What the files in the browser profile share |
 | `src/start.rs` | Building the start page |

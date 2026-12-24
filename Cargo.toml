@@ -51,7 +51,7 @@ objc2-web-kit = "0.3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.19"
-webkit2gtk = { version = "3", features = ["v2_38"] }
+webkit2gtk = { version = "3", features = ["v2_40"] }
 
 [build-dependencies]
 ico = "0.6"

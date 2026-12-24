@@ -43,8 +43,6 @@ pub type PreparedList = Engine;
 /// Makes an object whose `next` hides what matches the given selectors, and then waits for new classes and
 /// ids in the page. The website may give wrong ones, so only use them to look up what to hide.
 const WATCHER: &str = include_str!("../watcher.js");
-/// Shown in place of a page that the lists block. It has the address of that page, so the shield allows it.
-const BLOCKED_PAGE: &str = include_str!("../blocked.html");
 
 pub fn prepare_list(lists: Vec<ListText>) -> PreparedList {
     engine::build(&lists)
@@ -244,7 +242,7 @@ pub fn attach(
                     Verdict::Allow => return Ok(()),
                     Verdict::Block if is_page => {
                         counter.notice.set(true);
-                        let stream = SHCreateMemStream(Some(BLOCKED_PAGE.as_bytes()));
+                        let stream = SHCreateMemStream(Some(engine::BLOCKED_PAGE.as_bytes()));
                         let headers = w!("Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store");
                         environment.CreateWebResourceResponse(stream.as_ref(), 403, w!("Blocked"), headers)?
                     }
