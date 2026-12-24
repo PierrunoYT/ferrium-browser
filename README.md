@@ -52,7 +52,7 @@ Ferrium is one of the open-source desktop apps from [Pierruno](https://pierruno.
 - **Security.** Pages loaded over plain HTTP are marked "Not secure". Websites have to ask before they
   use the camera, microphone or location. On Windows, Microsoft Defender SmartScreen stays on.
 - **Light or dark.** The toolbar follows the system setting.
-- **Small.** The download is under 3 MB, because Ferrium uses the web engine of the system.
+- **Small.** The download is under 5 MB, because Ferrium uses the web engine of the system.
 
 Websites cannot get your location on macOS yet.
 
