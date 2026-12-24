@@ -56,6 +56,9 @@
   .tab span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .tab button { width: 22px; height: 22px; }
   .tab button svg { width: 12px; height: 12px; }
+  .tab:has(.sound:not([hidden])) { min-width: 96px; }
+  .tab .sound { margin-right: -4px; }
+  .tab .sound svg { width: 14px; height: 14px; }
   .tab.loading::before {
     content: ""; flex: none; width: 12px; height: 12px; border-radius: 50%;
     border: 2px solid var(--accent); border-top-color: transparent; animation: spin .8s linear infinite;
@@ -244,21 +247,26 @@
     close.ariaLabel = "Close tab";
     close.innerHTML = '<svg viewBox="0 0 16 16"><path d="m3 3 10 10M13 3 3 13"/></svg>';
     close.onclick = () => send("closeTab", id);
+    const sound = document.createElement("button");
+    sound.className = "sound";
+    sound.innerHTML = '<svg viewBox="0 0 16 16"><path d="M2 6v4h2.500L8.500 13V3l-4 3z"/><path/></svg>';
+    sound.onclick = () => send("toggleMute", id);
+    const isButton = event => event.target.closest("button") !== null;
     tab.onmousedown = event => {
-      if (event.button === 0 && !close.contains(event.target)) send("selectTab", id);
+      if (event.button === 0 && !isButton(event)) send("selectTab", id);
       if (event.button === 1) event.preventDefault();
     };
     tab.onmouseup = event => { if (event.button === 1) send("closeTab", id); };
     tab.onpointerdown = event => {
-      if (event.button === 0 && !close.contains(event.target)) {
+      if (event.button === 0 && !isButton(event)) {
         drag = { id, x: event.clientX, index: [...$("tabs").children].indexOf(tab), moving: false };
       }
     };
     // Screen readers and the keyboard click without pressing the mouse button first.
     tab.onclick = event => {
-      if (!close.contains(event.target) && id !== state.active) send("selectTab", id);
+      if (!isButton(event) && id !== state.active) send("selectTab", id);
     };
-    tab.append(title, close);
+    tab.append(title, sound, close);
     $("tabs").append(tab);
     tabs.set(id, tab);
     return tab;
@@ -305,7 +313,7 @@
     for (const [id, tab] of tabs) {
       if (!open.has(id)) { tab.remove(); tabs.delete(id); }
     }
-    for (const [index, { id, title, loading }] of next.tabs.entries()) {
+    for (const [index, { id, title, loading, playing, muted }] of next.tabs.entries()) {
       const tab = tabs.get(id) ?? createTab(id);
       const place = $("tabs").children[index];
       if (place !== tab) $("tabs").insertBefore(tab, place);
@@ -315,6 +323,12 @@
       tab.ariaSelected = String(id === next.active);
       tab.tabIndex = id === next.active ? 0 : -1;
       tab.classList.toggle("loading", loading);
+      const sound = tab.querySelector(".sound");
+      sound.hidden = !playing && !muted;
+      sound.ariaLabel = muted ? "Unmute tab" : "Mute tab";
+      sound.title = hint(sound.ariaLabel, "Ctrl+M", "⌃M");
+      sound.querySelector("path + path").setAttribute("d",
+        muted ? "m11 6.500 3 3m0-3-3 3" : "M11 6a3 3 0 0 1 0 4M12.500 4a5.500 5.500 0 0 1 0 8");
     }
     const place = next.tabs.findIndex(tab => tab.id === next.active);
     if (switched || place !== shownPlace) tabs.get(next.active).scrollIntoView({ inline: "nearest" });

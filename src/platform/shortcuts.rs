@@ -34,6 +34,7 @@ pub fn shortcut(key: Key, modifiers: Modifiers) -> Option<Command> {
         (true, false, false, Char('t')) => Command::NewTab,
         (true, true, false, Char('t')) => Command::ReopenTab,
         (true, false, false, Char('w') | Function(4)) => Command::CloseActiveTab,
+        (true, false, false, Char('m')) => Command::ToggleMute(None),
         (true, false, false, Char('l')) | (false, false, true, Char('d')) => Command::FocusAddress,
         (false, false, false, Function(6)) => Command::FocusAddress,
         (true, false, false, Tab | PageDown) => Command::NextTab,

@@ -62,6 +62,8 @@ pub const START_HINT: &str = "It needs macOS 12 or later.";
 const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 \
                           (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 const OBSERVED: [&str; 4] = ["URL", "loading", "canGoBack", "canGoForward"];
+/// WebKit has no public way to tell this. If a new version drops it, tabs do not show that they play sound.
+const PLAYING: &str = "_isPlayingAudio";
 
 pub type Opener = NewWindowOpener;
 
@@ -295,6 +297,7 @@ fn menu(commands: &mut Vec<(MenuId, Command)>) -> muda::Result<Menu> {
                 Code::Tab,
                 Command::PreviousTab,
             ),
+            &item("Mute or Unmute Tab", Modifiers::CONTROL, Code::KeyM, Command::ToggleMute(None)),
             &item(
                 "Move Tab Right",
                 Modifiers::CONTROL | Modifiers::SHIFT,
@@ -407,6 +410,18 @@ pub fn is_loading(tab: &WebView) -> bool {
 
 pub fn reload_without_cache(tab: &WebView, _hooks: &Hooks, _page: &str) -> wry::Result<()> {
     unsafe { tab.webview().reloadFromOrigin() };
+    Ok(())
+}
+
+pub fn set_muted(tab: &WebView, muted: bool) -> wry::Result<()> {
+    let webview = tab.webview();
+    // WebKit has no public method for this either.
+    if !webview.respondsToSelector(sel!(_setPageMuted:)) {
+        return Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into());
+    }
+    // The first bit stands for sound. The others are for the camera and microphone.
+    let state = isize::from(muted);
+    let _: () = unsafe { msg_send![&*webview, _setPageMuted: state] };
     Ok(())
 }
 
@@ -529,6 +544,12 @@ pub fn find(tab: &WebView, id: TabId, proxy: &EventLoopProxy<UserEvent>, query: 
 /// The match stays selected, as in Safari.
 pub fn stop_find(_tab: &WebView) {}
 
+/// What the observer of a tab watches.
+fn observed(webview: &WKWebView) -> impl Iterator<Item = &'static str> + use<> {
+    let playing = webview.respondsToSelector(sel!(_isPlayingAudio)).then_some(PLAYING);
+    OBSERVED.into_iter().chain(playing)
+}
+
 struct ObserverIvars {
     webview: Retained<WKWebView>,
     id: TabId,
@@ -559,6 +580,8 @@ define_class!(
                 UserEvent::Loading(*id, unsafe { webview.isLoading() })
             } else if is(ns_string!("URL")) {
                 UserEvent::AddressReported(*id)
+            } else if is(&NSString::from_str(PLAYING)) {
+                UserEvent::Playing(*id, unsafe { msg_send![&**webview, _isPlayingAudio] })
             } else {
                 UserEvent::Changed(*id)
             };
@@ -576,7 +599,7 @@ impl Observer {
     ) -> Retained<Self> {
         let observer = Self::alloc(mtm).set_ivars(ObserverIvars { webview, id, proxy });
         let observer: Retained<Self> = unsafe { msg_send![super(observer), init] };
-        for key in OBSERVED {
+        for key in observed(&observer.ivars().webview) {
             unsafe {
                 observer.ivars().webview.addObserver_forKeyPath_options_context(
                     &observer,
@@ -592,7 +615,7 @@ impl Observer {
 
 impl Drop for Observer {
     fn drop(&mut self) {
-        for key in OBSERVED {
+        for key in observed(&self.ivars().webview) {
             unsafe {
                 self.ivars().webview.removeObserver_forKeyPath(self, &NSString::from_str(key));
             }

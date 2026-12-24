@@ -301,6 +301,10 @@ pub fn attach_tab(
     webview.connect_is_loading_notify(move |webview| {
         let _ = events.send_event(UserEvent::Loading(id, webview.is_loading()));
     });
+    let events = proxy.clone();
+    webview.connect_is_playing_audio_notify(move |webview| {
+        let _ = events.send_event(UserEvent::Playing(id, webview.is_playing_audio()));
+    });
     // Also covers in-page navigation, which never fires a page load.
     let reported = sender(UserEvent::AddressReported);
     webview.connect_uri_notify(move |_| reported());
@@ -673,6 +677,11 @@ pub fn is_loading(tab: &WebView) -> bool {
 
 pub fn reload_without_cache(tab: &WebView, _hooks: &Hooks, _page: &str) -> wry::Result<()> {
     tab.webview().reload_bypass_cache();
+    Ok(())
+}
+
+pub fn set_muted(tab: &WebView, muted: bool) -> wry::Result<()> {
+    tab.webview().set_is_muted(muted);
     Ok(())
 }
 

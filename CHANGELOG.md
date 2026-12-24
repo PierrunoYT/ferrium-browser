@@ -14,6 +14,8 @@ Notable changes to Ferrium are listed here. The format follows
   Google, Qwant and Startpage. It is in the new "Settings" next to the bookmarks and history, which Ctrl+,
   (⌘, on macOS) opens, too.
 - The address bar suggests open tabs. Choosing one switches to it, rather than opening the page again.
+- Tabs that play sound show a speaker. Clicking it mutes the tab, as does Ctrl+M (⌃M on macOS) for the tab you
+  are on.
 
 ### Fixed
 

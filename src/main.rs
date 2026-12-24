@@ -82,6 +82,8 @@ enum Command {
     MoveActiveTab {
         backwards: bool,
     },
+    /// Mutes a tab, or the active one without an ID. Does the opposite if it is muted.
+    ToggleMute(Option<TabId>),
     CloseTab(TabId),
     CloseActiveTab,
     ReopenTab,
@@ -220,6 +222,8 @@ enum UserEvent {
     Changed(TabId),
     Title(TabId, String),
     Loading(TabId, bool),
+    /// A page started or stopped to play sound.
+    Playing(TabId, bool),
     /// An error replaced the page at this address. Arrives before the tab stops loading.
     Failed(TabId, String),
     /// A tab started to load this address.
@@ -282,6 +286,9 @@ struct Tab {
     /// The address of a page that could not be loaded, which the history leaves out.
     failed: Option<String>,
     loading: bool,
+    /// Whether the page plays sound, even if nobody hears it because the tab is muted.
+    playing: bool,
+    muted: bool,
     zoom: f64,
 }
 
@@ -313,6 +320,8 @@ struct ShellTab<'a> {
     id: TabId,
     title: &'a str,
     loading: bool,
+    playing: bool,
+    muted: bool,
 }
 
 impl Tab {
@@ -392,6 +401,8 @@ impl TabFactory {
             visited: String::new(),
             failed: None,
             loading: url.is_some(),
+            playing: false,
+            muted: false,
             zoom: 1.0,
         })
     }
@@ -409,6 +420,8 @@ impl TabFactory {
             visited: String::new(),
             failed: None,
             loading: false,
+            playing: false,
+            muted: false,
             zoom: 1.0,
         }
     }
@@ -1067,6 +1080,12 @@ impl App {
                     self.render()?;
                 }
             }
+            UserEvent::Playing(id, playing) => {
+                if let Some(index) = self.position(id) {
+                    self.tabs[index].playing = playing;
+                    self.render()?;
+                }
+            }
             UserEvent::Failed(id, url) => {
                 if let Some(index) = self.position(id) {
                     self.tabs[index].failed = Some(url);
@@ -1236,6 +1255,18 @@ impl App {
             Command::MoveActiveTab { backwards } => {
                 let to = if backwards { self.active.saturating_sub(1) } else { self.active + 1 };
                 self.move_tab(self.active, to)?;
+            }
+            Command::ToggleMute(id) => {
+                if let Some(index) = id.map_or(Some(self.active), |id| self.position(id))
+                    && let Tab { page: Some(page), muted, .. } = &mut self.tabs[index]
+                {
+                    if platform::set_muted(&page.webview, !*muted).is_err() {
+                        self.notify("Tabs cannot be muted with this version of the web engine")?;
+                    } else {
+                        *muted = !*muted;
+                        self.render()?;
+                    }
+                }
             }
             Command::CloseTab(id) => {
                 if let Some(index) = self.position(id) {
@@ -1464,7 +1495,13 @@ impl App {
             tabs: self
                 .tabs
                 .iter()
-                .map(|tab| ShellTab { id: tab.id, title: &tab.title, loading: tab.loading })
+                .map(|&Tab { id, ref title, loading, playing, muted, .. }| ShellTab {
+                    id,
+                    title,
+                    loading,
+                    playing,
+                    muted,
+                })
                 .collect(),
             active: tab.id,
             // The start page leaves the address bar empty.

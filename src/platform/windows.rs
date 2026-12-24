@@ -14,9 +14,9 @@ use tao::{
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler,
-    FocusChangedEventHandler, HistoryChangedEventHandler, Microsoft::Web::WebView2::Win32::*,
-    NavigationCompletedEventHandler, NavigationStartingEventHandler, NewWindowRequestedEventHandler,
-    ProcessFailedEventHandler, SourceChangedEventHandler, WindowCloseRequestedEventHandler,
+    FocusChangedEventHandler, HistoryChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler,
+    Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler, SourceChangedEventHandler, WindowCloseRequestedEventHandler,
     take_pwstr,
 };
 use windows::{
@@ -332,6 +332,21 @@ pub fn attach_tab(
             &mut token,
         )?;
 
+        // Older versions of the runtime cannot mute tabs, so they do not show which ones play sound either.
+        if let Ok(webview) = webview.cast::<ICoreWebView2_8>() {
+            let events = proxy.clone();
+            webview.add_IsDocumentPlayingAudioChanged(
+                &IsDocumentPlayingAudioChangedEventHandler::create(Box::new(move |webview, _| {
+                    let Some(webview) = webview else { return Ok(()) };
+                    let mut playing = BOOL::default();
+                    webview.cast::<ICoreWebView2_8>()?.IsDocumentPlayingAudio(&mut playing)?;
+                    let _ = events.send_event(UserEvent::Playing(id, playing.as_bool()));
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+        }
+
         let events = proxy.clone();
         webview.add_ContainsFullScreenElementChanged(
             &ContainsFullScreenElementChangedEventHandler::create(Box::new(move |webview, _| {
@@ -368,6 +383,10 @@ pub fn attach_tab(
         )?;
     }
     Ok(hooks)
+}
+
+pub fn set_muted(tab: &WebView, muted: bool) -> wry::Result<()> {
+    Ok(unsafe { tab.webview().cast::<ICoreWebView2_8>()?.SetIsMuted(muted) }?)
 }
 
 pub fn stop(tab: &WebView) -> wry::Result<()> {

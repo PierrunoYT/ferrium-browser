@@ -57,6 +57,22 @@ addEventListener("load", () => {{
 }});
 </script>"""
 
+# Starts a quiet tone, or ends it.
+TONE = """
+  if (window.context) {
+    context.close();
+    document.title = "silent";
+  } else {
+    window.context = new AudioContext();
+    const tone = context.createOscillator();
+    const volume = context.createGain();
+    volume.gain.value = 0.01;
+    tone.connect(volume).connect(context.destination);
+    tone.start();
+    document.title = "playing";
+  }
+"""
+
 requests = []
 
 
@@ -85,6 +101,8 @@ class Server(BaseHTTPRequestHandler):
         if "form" in query:
             content += (f'<form method="post" action="{query["form"].replace("&", "&amp;")}">'
                         '<input type="hidden" name="field" value="kept"><button>send</button></form>')
+        if "tone" in query:
+            content += f"<button onclick='{TONE}'>play</button>"
         for number in range(int(query.get("ads", 0))):
             content += f'<script src="{url("ads", f"{number}.js")}"></script>'
         kind = "text/html"
@@ -188,14 +206,17 @@ class App:
             key = {"address": 'keystroke "l"', "back": 'keystroke "["', "forward": 'keystroke "]"',
                    "reload": 'keystroke "r"', "close tab": 'keystroke "w"', "quit": 'keystroke "q"',
                    "new tab": 'keystroke "t"', "first tab": 'keystroke "1"', "second tab": 'keystroke "2"',
-                   "last tab": 'keystroke "9"', "settings": 'keystroke ","', "move left": "key code 116", "move right": "key code 121"}[action]
-            held = "{control down, shift down}" if action.startswith("move") else "command down"
+                   "last tab": 'keystroke "9"', "settings": 'keystroke ","', "move left": "key code 116", "move right": "key code 121",
+                   "mute": 'keystroke "m"'}[action]
+            held = ("{control down, shift down}" if action.startswith("move")
+                    else "control down" if action == "mute" else "command down")
             self.script(f"{key} using {held}")
         else:
             output("xdotool", "key", {"address": "ctrl+l", "back": "alt+Left", "forward": "alt+Right",
                                       "reload": "F5", "close tab": "ctrl+w", "new tab": "ctrl+t",
                                       "first tab": "ctrl+1", "second tab": "ctrl+2", "last tab": "ctrl+9",
-                                      "settings": "ctrl+comma", "move left": "ctrl+shift+Prior", "move right": "ctrl+shift+Next"}[action])
+                                      "settings": "ctrl+comma", "move left": "ctrl+shift+Prior", "move right": "ctrl+shift+Next",
+                                      "mute": "ctrl+m"}[action])
 
     def arrow_down(self):
         self.script("key code 125") if MAC else output("xdotool", "key", "Down")
@@ -254,14 +275,34 @@ class App:
 
     def shield(self):
         """What screen readers say about the shield."""
-        return self.script("""
+        return self.said("Block ads on this site")
+
+    def said(self, text):
+        """What screen readers say about the first thing whose description starts with this. Only for macOS."""
+        return self.script(f"""
             set found to entire contents of window 1
             repeat with element in found
               try
                 set said to description of element
-                if said starts with "Block ads on this site" then return said
+                if said starts with "{text}" then return said
               end try
             end repeat""")
+
+    def speaker(self):
+        """The place of the button that mutes the first tab."""
+        left, top, *_ = self.bounds()
+        return left + 6 + 181, top + TITLE_BAR + 22
+
+    def sound(self):
+        """How the button that mutes the first tab looks, or on macOS, what screen readers say about it."""
+        if MAC:
+            return self.said("Mute tab") or self.said("Unmute tab")
+        x, y = self.speaker()
+        # Without the edge of the button, which shows the keyboard focus.
+        command = ["import", "-window", "root", "-crop", f"16x16+{x - 8}+{y - 8}", "-depth", "8", "rgb:-"]
+        pixels = subprocess.run(command, capture_output=True).stdout
+        # Nothing but the color of the tab.
+        return b"" if pixels == pixels[:3] * (len(pixels) // 3) else pixels
 
     def screenshot(self, name):
         SHOTS.mkdir(parents=True, exist_ok=True)
@@ -440,6 +481,31 @@ def test_moves_tabs():
     app.start()
     wait_title("red")
     check_tabs("green", "blue", "red")
+
+
+def test_mutes_a_tab():
+    app.start_anew()
+    app.go(url("a", "song", tone=1))
+    wait_title("song")
+    app.click_page()
+    wait_title("playing")
+    playing = wait_for("the tab does not show that it plays sound", app.sound)
+    app.press("mute")
+    wait_for("the tab does not show that it is muted", lambda: app.sound() not in ("", b"", playing))
+    # The button also works while another tab is active, and does not switch to its own.
+    app.press("new tab")
+    wait_title("New tab")
+    app.click(*app.speaker())
+    time.sleep(1)
+    check(app.title().startswith("New tab"), "the button switched to its tab")
+    # Also moves the mouse away from the button, which looks different below it.
+    x, y = app.speaker()
+    app.click(x - 100, y)
+    wait_title("playing")
+    wait_for("the button did not unmute the tab", lambda: app.sound() == playing)
+    app.click_page()
+    wait_title("silent")
+    wait_for("the button stayed after the sound", lambda: not app.sound())
 
 
 def test_switches_to_an_open_tab():
