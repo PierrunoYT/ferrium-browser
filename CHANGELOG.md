@@ -11,6 +11,10 @@ Notable changes to Ferrium are listed here. The format follows
 - A start page with a search box, shown at startup and in new tabs. It is part of Ferrium, so it opens
   without a connection. Before, new tabs loaded the DuckDuckGo website.
 
+### Changed
+
+- A new logo and app icon: a ferret in the rust-orange hexagon.
+
 ### Fixed
 
 - On Linux, websites run in a sandbox that keeps them away from your files. Before, a website that took over
