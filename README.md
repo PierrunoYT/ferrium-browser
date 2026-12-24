@@ -39,6 +39,8 @@ Ferrium is one of the open-source desktop apps from [Pierruno](https://pierruno.
 - **One box for addresses and searches.** Type an address to open it, or anything else to search
   DuckDuckGo. Local servers such as `localhost:3000` and files such as `C:\page.html` or
   `/home/me/page.html` work too.
+- **Bookmarks.** The star in the address bar keeps a page. Your bookmarks are on the start page and in a list
+  that you can search.
 - **A start page of its own.** New tabs open a simple page with a search box, without loading a website.
 - **Sign-in popups that work.** Popups open as tabs and stay connected to the page that opened them.
   Popups you did not click for are blocked.
@@ -48,7 +50,7 @@ Ferrium is one of the open-source desktop apps from [Pierruno](https://pierruno.
 - **Light or dark.** The toolbar follows the system setting.
 - **Small.** The download is under 3 MB, because Ferrium uses the web engine of the system.
 
-Bookmarks, a history page and ad blocking are not included yet. Finding text in a page works only on
+A history page and ad blocking are not included yet. Finding text in a page works only on
 Windows so far, and websites cannot get your location on macOS.
 
 ## Requirements
@@ -132,13 +134,15 @@ later ones.
 | Ctrl+L, Alt+D, F6 | ⌘L | Go to the address bar |
 | Alt+Left, Alt+Right | ⌘[, ⌘] | Back, forward |
 | Ctrl+R, F5 | ⌘R | Reload |
+| Ctrl+D | ⌘D | Add or remove a bookmark |
+| Ctrl+Shift+O | ⌥⌘B | Show bookmarks |
 | Ctrl+Plus, Ctrl+Minus, Ctrl+0 | ⌘+, ⌘−, ⌘0 | Zoom in, out, reset |
 | Ctrl+P | ⌘P | Print |
 | F11 | ⌃⌘F | Fullscreen |
 
 ## Your data
 
-Cookies, cache, the addresses of your open tabs and other browsing data are stored in these places.
+Cookies, cache, bookmarks, the addresses of your open tabs and other browsing data are stored in these places.
 Uninstalling Ferrium keeps them. To erase them, close Ferrium and delete them.
 
 | System | Location |
@@ -165,7 +169,10 @@ cargo test
 | `src/platform/` | What differs between Windows, macOS and Linux |
 | `src/address.rs` | Deciding between an address and a search |
 | `src/session.rs` | Keeping the open tabs for the next start |
-| `src/shell.html` | Tab strip and toolbar |
+| `src/bookmarks.rs` | Bookmarks |
+| `src/profile.rs` | What the files in the browser profile share |
+| `src/start.rs` | Building the start page |
+| `src/shell.html` | Tab strip, toolbar and list of bookmarks |
 | `src/start.html` | Start page |
 | `build.rs` | Turning `assets/logo.svg` into the app icon |
 | `installer/` | Windows installer, macOS disk image and Debian package |

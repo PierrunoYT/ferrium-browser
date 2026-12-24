@@ -44,8 +44,11 @@ mod bounds {
         shell: &WebView,
         page: &WebView,
         shell_visible: bool,
+        shell_covers_page: bool,
     ) -> wry::Result<()> {
-        shell.set_bounds(shell_bounds(window))?;
+        let shell_area =
+            if shell_covers_page { page_bounds(window, false) } else { shell_bounds(window) };
+        shell.set_bounds(shell_area)?;
         page.set_bounds(page_bounds(window, shell_visible))
     }
 

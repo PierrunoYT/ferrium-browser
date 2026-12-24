@@ -40,11 +40,21 @@
     -webkit-appearance: none; appearance: none; background: var(--field); color: inherit; font: inherit;
   }
   input::placeholder { color: var(--muted); opacity: 1; }
-  input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  input:focus, a:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+  ul {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 174px)); gap: 8px; justify-content: center;
+    width: 100%; max-width: 720px; margin: 32px 0 0; padding: 0; list-style: none;
+  }
+  a {
+    display: block; overflow: hidden; padding: 10px 14px; border-radius: 8px; background: var(--field);
+    color: inherit; font-size: 14px; text-decoration: none; text-overflow: ellipsis; white-space: nowrap;
+  }
+  a:hover { color: var(--accent); }
 </style>
 {logo}
 <h1>Ferrium</h1>
 <form action="https://duckduckgo.com/" role="search">
   <input name="q" aria-label="Search DuckDuckGo" placeholder="Search DuckDuckGo" autocomplete="off" required>
 </form>
+{bookmarks}
 </html>

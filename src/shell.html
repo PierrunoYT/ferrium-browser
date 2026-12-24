@@ -30,6 +30,7 @@
     }
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   body {
     margin: 0; height: 82px; overflow: hidden; -webkit-user-select: none; user-select: none; cursor: default;
     background: var(--bar); color: var(--text); font: 13px "Segoe UI", system-ui, sans-serif;
@@ -74,6 +75,31 @@
     -webkit-user-select: text; user-select: text;
   }
   #notice { max-width: 40%; padding: 0 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #star { width: 28px; height: 28px; margin-right: 4px; border-radius: 14px; }
+  #star[aria-pressed=true] { color: var(--accent); }
+  #star[aria-pressed=true] svg { fill: currentColor; }
+
+  /* Ferrium gives the toolbar the whole window while this is shown. */
+  body:has(#panel:not([hidden])) { height: 100vh; }
+  #panel { display: flex; flex-direction: column; align-items: center; height: calc(100vh - 82px); padding: 0 24px; }
+  #panel > * { width: 100%; max-width: 760px; }
+  #panel header { display: flex; align-items: center; gap: 12px; padding: 20px 0 12px; }
+  #panel h1 { flex: 1; margin: 0; font-size: 20px; font-weight: 600; }
+  #search {
+    width: 260px; height: 32px; padding: 0 14px; border: 0; border-radius: 16px; outline: 0;
+    background: var(--field); color: inherit; font: inherit; -webkit-user-select: text; user-select: text;
+  }
+  #search:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  #items { flex: 1; margin: 0; padding: 0 0 24px; overflow-y: auto; list-style: none; }
+  #items li { display: flex; align-items: center; border-radius: 8px; }
+  #items li:hover { background: var(--hover); }
+  #items .open {
+    flex: 1; place-items: normal; min-width: 0; height: auto; padding: 8px 12px; text-align: left;
+  }
+  #items .open:hover { background: none; }
+  #items .open span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #items .open span + span { color: var(--muted); font-size: 12px; }
+  #empty { padding: 24px 12px; color: var(--muted); }
 </style>
 
 <div id="strip">
@@ -87,8 +113,19 @@
   <form id="field">
     <span id="insecure" hidden>Not secure</span>
     <input id="address" aria-label="Address" placeholder="Search or enter address" autocomplete="off" spellcheck="false">
+    <button id="star" type="button" aria-label="Bookmark" hidden><svg viewBox="0 0 16 16"><path d="m8 1.800 1.900 3.900 4.300.6-3.100 3 .7 4.300L8 11.600l-3.800 2 .7-4.300-3.100-3 4.300-.6z"/></svg></button>
   </form>
   <span id="notice" role="status" hidden></span>
+  <button id="bookmarks" aria-label="Bookmarks"><svg viewBox="0 0 16 16"><path d="M3 3h10M3 8h10M3 13h10"/></svg></button>
+</div>
+<div id="panel" role="region" aria-labelledby="heading" hidden>
+  <header>
+    <h1 id="heading"></h1>
+    <input id="search" type="search" aria-label="Search" placeholder="Search" autocomplete="off" spellcheck="false">
+    <button id="close" aria-label="Close" title="Close (Esc)"><svg viewBox="0 0 16 16"><path d="m3 3 10 10M13 3 3 13"/></svg></button>
+  </header>
+  <ul id="items"></ul>
+  <div id="empty" hidden></div>
 </div>
 
 <script>
@@ -98,6 +135,9 @@
   const mac = navigator.platform.startsWith("Mac");
   const hint = (text, keys, macKeys) => `${text} (${mac ? macKeys : keys})`;
   const tabs = new Map();
+  const panels = {
+    bookmarks: { title: "Bookmarks", empty: "No bookmarks yet. The star in the address bar adds the page you are on." },
+  };
   let state;
 
   const shownUrl = () => state.url === "about:blank" ? "" : state.url;
@@ -162,11 +202,72 @@
     $("forward").disabled = !next.can_go_forward;
     $("insecure").hidden = !/^http:\/\/(?!(localhost|127\.0\.0\.1|\[::1\])([:/]|$))/.test(next.url);
 
+    const star = $("star");
+    star.hidden = next.bookmarked === null;
+    star.ariaPressed = String(!!next.bookmarked);
+    star.title = hint(next.bookmarked ? "Remove bookmark" : "Bookmark this page", "Ctrl+D", "⌘D");
+
+    if (next.panel !== shownPanel) showPanel(next.panel);
+
     if (switched || (!typing && address.value !== shownUrl())) {
       showUrl();
       if (document.activeElement === address) address.select();
     }
   };
+
+  let shownPanel = null;
+  function showPanel(panel) {
+    shownPanel = panel;
+    $("panel").hidden = !panel;
+    $("items").replaceChildren();
+    $("empty").hidden = true;
+    $("search").value = "";
+    if (panel) {
+      $("heading").textContent = panels[panel].title;
+      $("search").focus();
+    }
+  }
+
+  function createItem({ title, url }) {
+    const item = document.createElement("li");
+    const open = document.createElement("button");
+    open.className = "open";
+    open.title = url;
+    for (const text of [title || url, url]) {
+      const line = document.createElement("span");
+      line.textContent = text;
+      open.append(line);
+    }
+    open.onclick = event => send(event.ctrlKey || event.metaKey ? "openInNewTab" : "navigate", url);
+    open.onmousedown = event => { if (event.button === 1) event.preventDefault(); };
+    open.onauxclick = event => { if (event.button === 1) send("openInNewTab", url); };
+    const remove = document.createElement("button");
+    remove.title = remove.ariaLabel = "Remove";
+    remove.innerHTML = '<svg viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></svg>';
+    remove.onclick = () => {
+      send("removeItem", url);
+      const next = (item.nextSibling ?? item.previousSibling)?.lastChild;
+      item.remove();
+      if (next) next.focus(); else { $("search").focus(); showEmpty(); }
+    };
+    item.append(open, remove);
+    return item;
+  }
+
+  function showEmpty() {
+    const empty = $("empty");
+    empty.hidden = $("items").firstChild !== null;
+    empty.textContent = $("search").value.trim() ? "Nothing found." : panels[shownPanel].empty;
+  }
+
+  window.showItems = items => {
+    if (!shownPanel) return;
+    $("items").replaceChildren(...items.map(createItem));
+    $("items").scrollTop = 0;
+    showEmpty();
+  };
+
+  window.refreshPanel = () => { if (shownPanel) send("searchPanel", $("search").value); };
 
   window.focusAddress = () => { address.focus(); address.select(); };
 
@@ -182,11 +283,17 @@
   $("new").title = hint("New tab", "Ctrl+T", "⌘T");
   $("back").title = hint("Back", "Alt+Left", "⌘[");
   $("forward").title = hint("Forward", "Alt+Right", "⌘]");
+  $("bookmarks").title = hint("Bookmarks", "Ctrl+Shift+O", "⌥⌘B");
 
   $("new").onclick = () => send("newTab");
   $("back").onclick = () => send("back");
   $("forward").onclick = () => send("forward");
   $("reload").onclick = event => send(event.currentTarget.dataset.command);
+  $("star").onclick = () => send("toggleBookmark");
+  $("bookmarks").onclick = () => send("togglePanel", "bookmarks");
+  $("close").onclick = () => send("hidePanel");
+  $("search").oninput = window.refreshPanel;
+  $("panel").onkeydown = event => { if (event.key === "Escape") send("hidePanel"); };
   $("field").onsubmit = event => {
     event.preventDefault();
     if (address.value.trim()) { send("navigate", address.value); address.blur(); }
@@ -210,10 +317,9 @@
     else return;
     event.preventDefault();
   };
-  // The menu is meant for web pages, but the address needs it for copy and paste.
-  oncontextmenu = event => { if (event.target !== address) event.preventDefault(); };
-  ondragover = ondrop = event => {
-    if (event.target !== address) event.preventDefault();
+  // The menu is meant for web pages, but text fields need it for copy and paste.
+  oncontextmenu = ondragover = ondrop = event => {
+    if (event.target.localName !== "input") event.preventDefault();
   };
 
   send("ready");

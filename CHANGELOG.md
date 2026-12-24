@@ -11,6 +11,8 @@ Notable changes to Ferrium are listed here. The format follows
 - A start page with a search box, shown at startup and in new tabs. It is part of Ferrium, so it opens
   without a connection. Before, new tabs loaded the DuckDuckGo website.
 - Ferrium reopens your tabs when it starts. Each page loads when you go to its tab.
+- Bookmarks. The star in the address bar or Ctrl+D (⌘D on macOS) adds a page. The start page shows your
+  bookmarks, and Ctrl+Shift+O (⌥⌘B on macOS) opens a list of them to search and remove them.
 - Ctrl+Shift+T (⇧⌘T on macOS) reopens the tab you closed last, and then the ones before it.
 
 ### Changed

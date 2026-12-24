@@ -4,7 +4,7 @@
 
 //! Keyboard shortcuts on Windows and Linux. On macOS they belong to the menu bar.
 
-use crate::Command;
+use crate::{Command, Panel};
 
 #[derive(Clone, Copy)]
 pub enum Key {
@@ -46,6 +46,8 @@ pub fn shortcut(key: Key, modifiers: Modifiers) -> Option<Command> {
         (false, false, true, Left) => Command::Back,
         (false, false, true, Right) => Command::Forward,
         (false, false, false, Function(11)) => Command::ToggleFullscreen,
+        (true, false, false, Char('d')) => Command::ToggleBookmark,
+        (true, true, false, Char('o')) => Command::TogglePanel(Panel::Bookmarks),
         // WebView2 has its own zoom and print.
         (true, _, false, Char('+' | '=')) if cfg!(target_os = "linux") => Command::ZoomIn,
         (true, false, false, Char('-')) if cfg!(target_os = "linux") => Command::ZoomOut,

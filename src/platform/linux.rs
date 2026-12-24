@@ -114,7 +114,7 @@ impl Host {
         let shell = gtk::Box::new(gtk::Orientation::Vertical, 0);
         shell.set_size_request(-1, SHELL_HEIGHT as i32);
         let pages = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        content.pack_start(&shell, false, false, 0);
+        content.pack_start(&shell, false, true, 0);
         content.pack_start(&pages, true, true, 0);
         shell.show();
         pages.show();
@@ -182,15 +182,20 @@ pub fn popup_response(tab: &WebView) -> NewWindowResponse {
     NewWindowResponse::Create { webview: tab.webview() }
 }
 
-/// GTK sizes the webviews itself; only the space of the toolbar has to go when it is hidden.
+/// GTK sizes the webviews itself; only the space of what is hidden has to go to the other one.
 pub fn layout(
     _window: &Window,
     shell: &WebView,
-    _page: &WebView,
+    page: &WebView,
     shell_visible: bool,
+    shell_covers_page: bool,
 ) -> wry::Result<()> {
     if let Some(container) = shell.webview().parent() {
         container.set_visible(shell_visible);
+        container.set_vexpand(shell_covers_page);
+    }
+    if let Some(container) = page.webview().parent() {
+        container.set_visible(!shell_covers_page);
     }
     Ok(())
 }

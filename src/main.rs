@@ -8,18 +8,23 @@
 compile_error!("Ferrium supports Windows, macOS and Linux");
 
 mod address;
+mod bookmarks;
 mod platform;
+mod profile;
 mod session;
+mod start;
 
 use std::{
     cell::{Cell, RefCell},
     env,
     rc::Rc,
-    sync::LazyLock,
 };
 
+use bookmarks::{Bookmark, Bookmarks};
+use profile::Search;
 use serde::{Deserialize, Serialize};
 use session::{SavedTab, Session, SessionFile};
+use start::{START, StartPage};
 use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
@@ -28,15 +33,6 @@ use tao::{
 };
 use wry::{WebContext, WebView, WebViewBuilder};
 
-/// The address of the start page, which contains the whole page. Unlike HTML loaded without an address,
-/// it can be reloaded and returned to. Everything special is escaped, so that the engines report the
-/// address unchanged.
-static START_PAGE: LazyLock<String> = LazyLock::new(|| {
-    let html = include_str!("start.html").replace("{logo}", include_str!("../assets/logo.svg"));
-    let html: String = url::form_urlencoded::byte_serialize(html.as_bytes()).collect();
-    // Only forms write a space as a plus.
-    format!("data:text/html;charset=utf-8,{}", html.replace('+', "%20"))
-});
 const SHELL_PAGE: &str = include_str!("shell.html");
 /// Height of the tab strip and toolbar in logical pixels; must match `body` in `shell.html`.
 const SHELL_HEIGHT: f64 = 82.0;
@@ -72,6 +68,21 @@ enum Command {
     ZoomOut,
     ZoomReset,
     Print,
+    /// Adds the active page to the bookmarks, or removes it.
+    ToggleBookmark,
+    /// Shows a list in place of the page, or hides it again.
+    TogglePanel(Panel),
+    HidePanel,
+    SearchPanel(String),
+    RemoveItem(String),
+    OpenInNewTab(String),
+}
+
+/// A list that the toolbar can show in place of the page.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Panel {
+    Bookmarks,
 }
 
 enum UserEvent {
@@ -119,7 +130,7 @@ struct Tab {
     /// `None` for a restored tab that was not selected yet. The active tab always has one.
     page: Option<Page>,
     title: String,
-    /// The address of the page. After a crash, the webview no longer knows it.
+    /// The address of the page, or `START`. After a crash, the webview no longer knows it.
     url: String,
     /// The address the user asked for, shown until the page replaces the previous one. It goes as soon
     /// as the tab does anything else, so that a page cannot stay on screen under this address.
@@ -141,6 +152,9 @@ struct ShellState<'a> {
     url: &'a str,
     can_go_back: bool,
     can_go_forward: bool,
+    /// `None` if the page cannot be a bookmark.
+    bookmarked: Option<bool>,
+    panel: Option<Panel>,
 }
 
 #[derive(Serialize)]
@@ -157,20 +171,17 @@ impl Tab {
     }
 
     /// Reads the address from the webview.
-    fn update_url(&mut self) {
+    fn update_url(&mut self, start: &StartPage) {
         let Some(Page { webview, .. }) = &self.page else { return };
         // Fails after a crash, and in WKWebView until a page starts loading.
         let Ok(url) = webview.url() else { return };
-        // WebView2 has no address for `data:` pages. Chromium lets no website open one.
-        #[cfg(windows)]
-        let url = if url.is_empty() { START_PAGE.clone() } else { url };
         // While loading, WebKit gives the address of the next page, with the previous one still on
         // screen. Only accept what that page could also show with `history.pushState`.
         #[cfg(not(windows))]
         if platform::is_loading(webview) && !address::same_origin(&url, &self.url) {
             return;
         }
-        self.url = url;
+        self.url = start.recognize(url);
     }
 
     /// The address to show and to open again.
@@ -178,15 +189,25 @@ impl Tab {
         self.pending.as_ref().unwrap_or(&self.url)
     }
 
+    /// The address of the page on screen, unless it only makes sense in this tab.
+    fn lasting_url(&self) -> Option<&str> {
+        Some(&*self.url).filter(|url| is_lasting(url) && self.pending.is_none())
+    }
+
     /// Returns `None` for pages that cannot be opened again, such as an empty popup.
     fn save(&self) -> Option<SavedTab> {
         let url = match self.address() {
-            url if url == *START_PAGE => "",
-            url if address::is_address(url) && !url.starts_with("about:") => url,
+            START => "",
+            url if is_lasting(url) => url,
             _ => return None,
         };
         Some(SavedTab { url: url.to_owned(), title: self.title.clone() })
     }
+}
+
+/// Whether the address can be opened again later.
+fn is_lasting(url: &str) -> bool {
+    address::is_address(url) && !url.starts_with("about:")
 }
 
 /// Creates tabs. Shared with the pages, because on macOS and Linux a popup needs its tab right away.
@@ -199,10 +220,11 @@ struct TabFactory {
     context: RefCell<WebContext>,
     next_id: Cell<TabId>,
     proxy: EventLoopProxy<UserEvent>,
+    start: RefCell<StartPage>,
 }
 
 impl TabFactory {
-    /// Without a URL nothing is loaded, as a popup requires.
+    /// Loads an address or `START`. Without one nothing is loaded, as a popup requires.
     fn build(
         self: &Rc<Self>,
         url: Option<&str>,
@@ -214,7 +236,7 @@ impl TabFactory {
             page: Some(self.build_page(id, url, opener)?),
             title: String::new(),
             url: String::new(),
-            pending: url.filter(|url| *url != *START_PAGE).map(Into::into),
+            pending: url.filter(|url| *url != START).map(Into::into),
             loading: url.is_some(),
             zoom: 1.0,
         })
@@ -227,7 +249,7 @@ impl TabFactory {
             id: self.new_id(),
             page: None,
             title: tab.title.clone(),
-            url: if pending.is_none() { START_PAGE.clone() } else { String::new() },
+            url: if pending.is_none() { START.to_owned() } else { String::new() },
             pending,
             loading: false,
             zoom: 1.0,
@@ -277,7 +299,8 @@ impl TabFactory {
             builder = with_downloads(builder, &self.proxy);
         }
         if let Some(url) = url {
-            builder = builder.with_url(url);
+            let start = self.start.borrow();
+            builder = builder.with_url(if url == START { start.address() } else { url });
         }
         let webview = self.host.build_tab(&self.window, &self.shell, builder, opener)?;
         let hooks = platform::attach_tab(&webview, id, &self.proxy)?;
@@ -328,6 +351,9 @@ struct App {
     closed_tabs: Vec<ClosedTab>,
     /// `None` if another running Ferrium keeps its tabs there, or if the profile cannot be written.
     session: Option<SessionFile>,
+    bookmarks: Bookmarks,
+    /// Covers the page while it is shown.
+    panel: Option<Panel>,
     factory: Rc<TabFactory>,
     active: usize,
     /// Whether the user put the browser in fullscreen.
@@ -372,18 +398,18 @@ impl App {
                 }
             });
         let shell = host.build_shell(&window, shell)?;
-        let session = platform::profile_dir().and_then(|folder| {
-            SessionFile::open(&folder)
-                .unwrap_or_else(|error| {
-                    eprintln!("ferrium: cannot save the open tabs: {error}");
-                    None
-                })
+        let folder = platform::profile_dir().ok_or("the folder for the browser profile is unknown")?;
+        let session = SessionFile::open(&folder).unwrap_or_else(|error| {
+            eprintln!("ferrium: cannot save the open tabs: {error}");
+            None
         });
+        let bookmarks = Bookmarks::open(&folder);
 
         let mut app = Self {
             tabs: Vec::new(),
             closed_tabs: Vec::new(),
             session,
+            panel: None,
             factory: Rc::new(TabFactory {
                 shell,
                 host,
@@ -391,7 +417,9 @@ impl App {
                 context: RefCell::new(context),
                 next_id: Cell::new(0),
                 proxy,
+                start: RefCell::new(StartPage::new(bookmarks.list())),
             }),
+            bookmarks,
             active: 0,
             fullscreen: false,
             page_fullscreen: false,
@@ -426,11 +454,11 @@ impl App {
         }
         if urls.is_empty() {
             if app.tabs.is_empty() {
-                app.open_tab(Some(&START_PAGE))?;
+                app.open_tab(Some(START))?;
                 app.focus_address()?;
             } else {
                 app.select(active.min(app.tabs.len() - 1))?;
-                if app.tabs[app.active].url == *START_PAGE {
+                if app.tabs[app.active].url == START {
                     app.focus_address()?;
                 }
             }
@@ -467,6 +495,7 @@ impl App {
             tab.loading = true;
         }
         self.active = index;
+        self.panel = None;
         self.show_shell()?;
         self.layout()?;
         // Show the new page before hiding the old one so the window never flashes empty.
@@ -510,6 +539,73 @@ impl App {
         Ok(true)
     }
 
+    fn show_panel(&mut self, panel: Panel) -> wry::Result<()> {
+        self.show_shell()?;
+        self.panel = Some(panel);
+        self.layout()?;
+        self.tabs[self.active].webview().set_visible(false)?;
+        self.shell_focused.set(true);
+        self.focus_webview(&self.factory.shell)?;
+        self.render()?;
+        self.fill_panel("")
+    }
+
+    fn hide_panel(&mut self) -> wry::Result<()> {
+        if self.panel.take().is_none() {
+            return Ok(());
+        }
+        self.tabs[self.active].webview().set_visible(true)?;
+        self.layout()?;
+        self.focus_page()?;
+        self.render()
+    }
+
+    /// Lists what matches the query.
+    fn fill_panel(&self, query: &str) -> wry::Result<()> {
+        let search = Search::new(query);
+        let items: Vec<&Bookmark> = match self.panel {
+            Some(Panel::Bookmarks) => self
+                .bookmarks
+                .list()
+                .iter()
+                .filter(|bookmark| search.matches(&bookmark.title, &bookmark.url))
+                .collect(),
+            None => return Ok(()),
+        };
+        self.call_shell("showItems", &items)
+    }
+
+    /// Also brings the start pages up to date.
+    fn change_bookmarks(
+        &mut self,
+        change: impl FnOnce(&mut Bookmarks) -> std::io::Result<()>,
+    ) -> wry::Result<()> {
+        if let Err(error) = change(&mut self.bookmarks) {
+            eprintln!("ferrium: cannot save the bookmarks: {error}");
+            return self.notify("Could not save the bookmarks");
+        }
+        self.factory.start.borrow_mut().update(self.bookmarks.list());
+        for Tab { page, url, pending, .. } in &self.tabs {
+            if let Some(Page { webview, .. }) = page
+                && url == START
+                && pending.is_none()
+            {
+                webview.load_url(self.factory.start.borrow().address())?;
+            }
+        }
+        self.render()
+    }
+
+    fn notify(&self, message: &str) -> wry::Result<()> {
+        self.call_shell("notify", message)
+    }
+
+    /// Calls a function of the shell page, once that has loaded.
+    fn call_shell(&self, function: &str, value: &(impl Serialize + ?Sized)) -> wry::Result<()> {
+        let value = serde_json::to_string(value).expect("values for the shell are serializable");
+        self.factory.shell.evaluate_script(&format!("window.{function}?.({value})"))
+    }
+
     fn position(&self, id: TabId) -> Option<usize> {
         self.tabs.iter().position(|tab| tab.id == id)
     }
@@ -521,7 +617,7 @@ impl App {
             UserEvent::Changed(id) => {
                 if let Some(index) = self.position(id) {
                     let tab = &mut self.tabs[index];
-                    tab.update_url();
+                    tab.update_url(&self.factory.start.borrow());
                     tab.pending = None;
                     if index == self.active {
                         self.render()?;
@@ -541,7 +637,7 @@ impl App {
                     if !loading {
                         tab.pending = None;
                         #[cfg(not(windows))]
-                        tab.update_url();
+                        tab.update_url(&self.factory.start.borrow());
                     }
                     self.render()?;
                 }
@@ -550,7 +646,7 @@ impl App {
             UserEvent::AddressReported(id) => {
                 if let Some(index) = self.position(id) {
                     let tab = &mut self.tabs[index];
-                    tab.update_url();
+                    tab.update_url(&self.factory.start.borrow());
                     let reported = tab.webview().url().ok();
                     tab.pending.take_if(|pending| Some(&*pending) != reported.as_ref());
                     self.render()?;
@@ -560,7 +656,7 @@ impl App {
             UserEvent::Committed(id, url) => {
                 if let Some(index) = self.position(id) {
                     let tab = &mut self.tabs[index];
-                    tab.url = url;
+                    tab.url = self.factory.start.borrow().recognize(url);
                     tab.pending = None;
                     self.render()?;
                 }
@@ -587,7 +683,10 @@ impl App {
                 }
             }
             #[cfg(windows)]
-            UserEvent::ShellCrashed => self.factory.shell.load_html(SHELL_PAGE)?,
+            UserEvent::ShellCrashed => {
+                self.factory.shell.load_html(SHELL_PAGE)?;
+                self.hide_panel()?;
+            }
             #[cfg(windows)]
             UserEvent::EngineCrashed => {
                 let restored = self.session.is_some();
@@ -597,12 +696,10 @@ impl App {
                 return Ok(false);
             }
             UserEvent::Downloaded(name) => {
-                let message = match name {
+                self.notify(&match name {
                     Some(name) => format!("Downloaded {name}"),
                     None => "Download failed".to_owned(),
-                };
-                let message = serde_json::to_string(&message).expect("text is serializable");
-                self.factory.shell.evaluate_script(&format!("window.notify?.({message})"))?;
+                })?;
             }
             #[cfg(windows)]
             UserEvent::NewWindow(request) => match self.factory.build(None, None) {
@@ -623,6 +720,18 @@ impl App {
     }
 
     fn run(&mut self, command: Command) -> wry::Result<bool> {
+        // These act on the page, so show it.
+        if matches!(
+            command,
+            Command::Navigate(_)
+                | Command::Back
+                | Command::Forward
+                | Command::Reload
+                | Command::Print
+                | Command::ToggleFullscreen
+        ) {
+            self.hide_panel()?;
+        }
         let count = self.tabs.len();
         let page = self.tabs[self.active].webview();
         match command {
@@ -633,7 +742,7 @@ impl App {
                 }
             }
             Command::NewTab => {
-                self.open_tab(Some(&START_PAGE))?;
+                self.open_tab(Some(START))?;
                 self.focus_address()?;
             }
             Command::SelectTab(id) => {
@@ -685,6 +794,31 @@ impl App {
                 self.fullscreen = !self.is_fullscreen();
                 self.page_fullscreen = false;
                 self.apply_fullscreen()?;
+            }
+            Command::ToggleBookmark => {
+                let tab = &self.tabs[self.active];
+                if let Some(url) = tab.lasting_url().map(str::to_owned) {
+                    if self.bookmarks.contains(&url) {
+                        self.change_bookmarks(|bookmarks| bookmarks.remove(&url))?;
+                    } else {
+                        let title = if tab.title.is_empty() { &url } else { &tab.title }.clone();
+                        self.change_bookmarks(|bookmarks| bookmarks.add(Bookmark { title, url }))?;
+                    }
+                    self.call_shell("refreshPanel", &())?;
+                }
+            }
+            Command::TogglePanel(panel) if self.panel == Some(panel) => self.hide_panel()?,
+            Command::TogglePanel(panel) => self.show_panel(panel)?,
+            Command::HidePanel => self.hide_panel()?,
+            Command::SearchPanel(query) => self.fill_panel(&query)?,
+            Command::RemoveItem(url) => match self.panel {
+                Some(Panel::Bookmarks) => self.change_bookmarks(|bookmarks| bookmarks.remove(&url))?,
+                None => {}
+            },
+            Command::OpenInNewTab(input) => {
+                if let Some(url) = address::resolve(&input) {
+                    self.open_tab(Some(&url))?;
+                }
             }
         }
         Ok(true)
@@ -738,7 +872,8 @@ impl App {
         if window.is_minimized() {
             return Ok(());
         }
-        platform::layout(window, shell, self.tabs[self.active].webview(), self.shell_visible())
+        let page = self.tabs[self.active].webview();
+        platform::layout(window, shell, page, self.shell_visible(), self.panel.is_some())
     }
 
     fn apply_fullscreen(&self) -> wry::Result<()> {
@@ -764,12 +899,13 @@ impl App {
                 .collect(),
             active: tab.id,
             // The start page leaves the address bar empty.
-            url: Some(tab.address()).filter(|url| *url != *START_PAGE).unwrap_or_default(),
+            url: Some(tab.address()).filter(|url| *url != START).unwrap_or_default(),
             can_go_back: tab.webview().can_go_back()?,
             can_go_forward: tab.webview().can_go_forward()?,
+            bookmarked: tab.lasting_url().map(|url| self.bookmarks.contains(url)),
+            panel: self.panel,
         };
-        let state = serde_json::to_string(&state).expect("shell state is serializable");
-        self.factory.shell.evaluate_script(&format!("window.render?.({state})"))
+        self.call_shell("render", &state)
     }
 
     fn window_event(&mut self, event: WindowEvent) -> wry::Result<()> {
@@ -777,7 +913,7 @@ impl App {
             WindowEvent::Resized(_) => self.layout(),
             // macOS and GTK return the keyboard to the right webview themselves.
             #[cfg(windows)]
-            WindowEvent::Focused(true) if self.shell_focused.get() => {
+            WindowEvent::Focused(true) if self.shell_focused.get() || self.panel.is_some() => {
                 self.focus_webview(&self.factory.shell)
             }
             #[cfg(windows)]
@@ -878,7 +1014,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{START_PAGE, finished_download};
+    use super::finished_download;
 
     #[test]
     fn names_only_downloads_it_can_tell_apart() {
@@ -889,11 +1025,5 @@ mod tests {
         assert_eq!(finished_download(&mut running, "a"), "file");
         assert!(running.is_empty());
         assert_eq!(finished_download(&mut running, "a"), "file");
-    }
-
-    #[test]
-    fn start_page_address_stays_unchanged() {
-        assert_eq!(url::Url::parse(&START_PAGE).unwrap().as_str(), *START_PAGE);
-        assert!(START_PAGE.contains("%3Csvg") && !START_PAGE.contains("%7Blogo%7D"));
     }
 }

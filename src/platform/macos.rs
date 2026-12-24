@@ -44,7 +44,7 @@ use wry::{
 };
 
 use super::bounds::{page_bounds, shell_bounds};
-use crate::{Command, TabId, UserEvent};
+use crate::{Command, Panel, TabId, UserEvent};
 
 pub const START_HINT: &str = "It needs macOS 12 or later.";
 /// Without the Safari part, many sites call the browser unsupported.
@@ -232,6 +232,19 @@ fn menu(commands: &mut Vec<(MenuId, Command)>) -> muda::Result<Menu> {
             &item("Forward", cmd, Code::BracketRight, Command::Forward),
         ],
     )?;
+    let bookmarks = Submenu::with_items(
+        "Bookmarks",
+        true,
+        &[
+            &item("Bookmark This Page", cmd, Code::KeyD, Command::ToggleBookmark),
+            &item(
+                "Show Bookmarks",
+                cmd | Modifiers::ALT,
+                Code::KeyB,
+                Command::TogglePanel(Panel::Bookmarks),
+            ),
+        ],
+    )?;
     let window = Submenu::with_items(
         "Window",
         true,
@@ -264,7 +277,7 @@ fn menu(commands: &mut Vec<(MenuId, Command)>) -> muda::Result<Menu> {
     }
     window.append(&item("Go to Last Tab", cmd, Code::Digit9, Command::SelectLastTab))?;
 
-    Menu::with_items(&[&app, &file, &edit, &view, &history, &window])
+    Menu::with_items(&[&app, &file, &edit, &view, &history, &bookmarks, &window])
 }
 
 pub fn popup_response(tab: &WebView) -> NewWindowResponse {

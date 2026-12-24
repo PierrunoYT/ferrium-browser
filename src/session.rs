@@ -12,6 +12,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::profile::replace_file;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SavedTab {
     /// Empty for the start page, whose address changes between versions.
@@ -67,10 +69,7 @@ impl SessionFile {
         if unchanged {
             return Ok(());
         }
-        // Replacing the file leaves the old one intact if Ferrium stops halfway.
-        let new = self.path.with_extension("json.new");
-        fs::write(&new, serde_json::to_vec(&session)?)?;
-        fs::rename(new, &self.path)?;
+        replace_file(&self.path, &serde_json::to_vec(&session)?)?;
         self.saved = session;
         Ok(())
     }

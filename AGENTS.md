@@ -29,13 +29,17 @@ end the process yourself.
 | `src/platform/` | One module per system for what `wry` does not cover: shortcuts, popups, fullscreen |
 |`src/address.rs`|Deciding between an address and a search|
 |`src/session.rs`|Keeping the open tabs for the next start|
+|`src/bookmarks.rs`|Bookmarks|
+|`src/profile.rs`|What the files in the browser profile share|
+|`src/start.rs`|Building the start page|
 | `src/shell.html` | Tab strip and toolbar |
 | `src/start.html` | Start page, loaded as a `data:` address |
 | `build.rs` | Renders `assets/logo.svg` to the icon of each system |
 | `installer/` | Windows installer, macOS disk image and Debian package |
 
 The toolbar is its own webview. It sends a `Command` as JSON to Rust, and Rust answers by calling
-`window.render(state)`. Rust owns all state.
+`window.render(state)`. Rust owns all state. Lists such as the bookmarks belong to the toolbar too, which
+then covers the page, so that websites cannot reach them.
 
 ## Rules that are easy to break
 
