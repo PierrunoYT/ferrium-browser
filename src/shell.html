@@ -102,6 +102,7 @@
   #suggestions li:hover, #suggestions li[aria-selected=true] { background: var(--hover); }
   #suggestions span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #suggestions span + span { flex: 1; color: var(--muted); font-size: 12px; }
+  #suggestions strong { flex: none; color: var(--accent); font-size: 12px; font-weight: 600; }
 
   /* Ferrium gives the toolbar the whole window while this is shown. */
   #panel { display: flex; flex-direction: column; align-items: center; height: calc(100vh - 82px); padding: 0 24px; }
@@ -476,7 +477,7 @@
   let typed = "";
   function showSuggestions(pages) {
     if (!pages.length && suggestions.hidden) return;
-    suggestions.replaceChildren(...pages.map(({ title, url }, index) => {
+    suggestions.replaceChildren(...pages.map(({ title, url, tab }, index) => {
       const item = document.createElement("li");
       item.id = `suggestion-${index}`;
       item.role = "option";
@@ -486,9 +487,15 @@
         part.textContent = text;
         item.append(part);
       }
+      if (tab !== null) {
+        item.dataset.tab = tab;
+        const part = document.createElement("strong");
+        part.textContent = "Switch to tab";
+        item.append(part);
+      }
       // Leaves the focus in the address bar, which hides this list when it loses it.
       item.onmousedown = event => event.preventDefault();
-      item.onclick = () => { address.value = url; $("field").requestSubmit(); };
+      item.onclick = () => openAddress(url, tab);
       return item;
     }));
     suggestions.hidden = !pages.length;
@@ -599,8 +606,20 @@
   };
   $("field").onsubmit = event => {
     event.preventDefault();
-    if (address.value.trim()) { send("navigate", address.value); address.blur(); }
+    const chosen = chosenSuggestion();
+    // The user may have changed the address of the suggestion.
+    const tab = chosen?.dataset.url === address.value ? chosen.dataset.tab : undefined;
+    if (address.value.trim()) openAddress(address.value, tab);
   };
+  function openAddress(text, tab) {
+    if (tab == null) {
+      address.value = text;
+      send("navigate", text);
+    } else {
+      send("switchToTab", Number(tab));
+    }
+    address.blur();
+  }
   address.oninput = () => { typed = address.value; send("suggest", typed); };
   address.onblur = () => {
     // The page on screen must not keep the address of a suggestion that the user did not open.

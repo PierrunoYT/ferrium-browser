@@ -67,6 +67,8 @@ enum Command {
     Ready,
     NewTab,
     SelectTab(TabId),
+    /// Selects a tab instead of opening its page here, and closes this tab if it is a new one.
+    SwitchToTab(TabId),
     SelectTabAt(usize),
     SelectLastTab,
     NextTab,
@@ -145,7 +147,15 @@ struct FindQuery {
 struct Suggestions {
     /// What the user had typed, which may have changed by now.
     input: String,
-    pages: Vec<Bookmark>,
+    pages: Vec<SuggestedPage>,
+}
+
+#[derive(Serialize)]
+struct SuggestedPage {
+    #[serde(flatten)]
+    page: Bookmark,
+    /// Another tab that shows this page.
+    tab: Option<TabId>,
 }
 
 /// A list that the toolbar can show in place of the page.
@@ -1197,6 +1207,19 @@ impl App {
                     self.select(index)?;
                 }
             }
+            Command::SwitchToTab(id) => {
+                if let Some(index) = self.position(id) {
+                    let Tab { id: left, ref url, ref pending, .. } = self.tabs[self.active];
+                    let is_new = url == START
+                        && pending.is_none()
+                        && !page.can_go_back()?
+                        && !page.can_go_forward()?;
+                    self.select(index)?;
+                    if let Some(index) = self.position(left).filter(|_| is_new && left != id) {
+                        self.close(index)?;
+                    }
+                }
+            }
             Command::SelectTabAt(index) => self.select(index)?,
             Command::SelectLastTab => self.select(count - 1)?,
             Command::NextTab => self.select((self.active + 1) % count)?,
@@ -1315,7 +1338,18 @@ impl App {
                 self.call_shell("refreshPanel", &())?;
             }
             Command::Suggest(input) => {
-                let pages = self.history.suggest(&input, self.bookmarks.list());
+                let others = self.tabs.iter().enumerate().filter(|(index, _)| *index != self.active);
+                let (ids, open): (Vec<TabId>, Vec<Bookmark>) = others
+                    .filter_map(|(_, tab)| Some((tab.id, tab.save()?)))
+                    .filter(|(_, tab)| !tab.url.is_empty())
+                    .map(|(id, SavedTab { url, title })| (id, Bookmark { title, url }))
+                    .unzip();
+                let pages = self.history.suggest(&input, self.bookmarks.list().iter().chain(&open));
+                let tab_of = |page: &Bookmark| {
+                    open.iter().position(|open| open.url == page.url).map(|index| ids[index])
+                };
+                let pages =
+                    pages.into_iter().map(|page| SuggestedPage { tab: tab_of(&page), page }).collect();
                 self.call_shell("suggest", &Suggestions { input, pages })?;
             }
             Command::ResizeSuggestions(height) => {

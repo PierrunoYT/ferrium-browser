@@ -114,8 +114,13 @@ impl History {
         self.pages.iter().rev().filter(|page| search.matches(&page.title, &page.url))
     }
 
-    /// The best pages for what the user has typed in the address bar so far.
-    pub fn suggest(&self, input: &str, bookmarks: &[Bookmark]) -> Vec<Bookmark> {
+    /// The best pages for what the user has typed in the address bar so far. `others` are the bookmarks and
+    /// the open tabs, which count more than a few visits.
+    pub fn suggest<'a>(
+        &'a self,
+        input: &str,
+        others: impl IntoIterator<Item = &'a Bookmark>,
+    ) -> Vec<Bookmark> {
         let input = input.trim().to_lowercase();
         if input.is_empty() {
             return Vec::new();
@@ -128,7 +133,7 @@ impl History {
             let weeks = now.saturating_sub(*time) as f64 / WEEK;
             found.insert(url, (title, starts(url), f64::from(*visits) / (1.0 + weeks)));
         }
-        for Bookmark { title, url } in bookmarks {
+        for Bookmark { title, url } in others {
             if search.matches(title, url) {
                 found.entry(url).or_insert((title, starts(url), 0.0)).2 += 5.0;
             }
@@ -255,7 +260,7 @@ mod tests {
         history.visit("https://rust.test/book", "The book").unwrap();
         let bookmark = Bookmark { title: "Rust game".into(), url: "https://game.test/".into() };
         let suggest = |input: &str| -> Vec<String> {
-            let found = history.suggest(input, std::slice::from_ref(&bookmark));
+            let found = history.suggest(input, [&bookmark]);
             found.into_iter().map(|page| page.title).collect()
         };
         assert_eq!(suggest("Rust"), ["The book", "The language", "News about Rust", "Rust game"]);

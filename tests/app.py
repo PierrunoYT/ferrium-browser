@@ -200,14 +200,16 @@ class App:
     def arrow_down(self):
         self.script("key code 125") if MAC else output("xdotool", "key", "Down")
 
-    def go(self, address):
+    def go(self, address, suggestion=False):
+        """Opens an address, or the first suggestion for it."""
         self.press("address")
         time.sleep(0.5)
-        if MAC:
-            self.script(f'keystroke "{address}"\ndelay 0.3\nkey code 36')
-        else:
-            output("xdotool", "type", "--delay", "5", address)
-            output("xdotool", "key", "Return")
+        self.script(f'keystroke "{address}"') if MAC else output("xdotool", "type", "--delay", "5", address)
+        if suggestion:
+            time.sleep(1)
+            self.arrow_down()
+        time.sleep(0.3)
+        self.script("key code 36") if MAC else output("xdotool", "key", "Return")
 
     def bounds(self):
         if MAC:
@@ -438,6 +440,20 @@ def test_moves_tabs():
     app.start()
     wait_title("red")
     check_tabs("green", "blue", "red")
+
+
+def test_switches_to_an_open_tab():
+    open_tabs("red", "green", "blue")
+    app.go("green", suggestion=True)
+    wait_title("green")
+    check_tabs("red", "green", "blue")
+    # A new tab goes when the user leaves it like this.
+    app.press("new tab")
+    wait_title("New tab")
+    app.go("red", suggestion=True)
+    wait_title("red")
+    check_tabs("red", "green", "blue")
+    check(len(seen("a")) == 4, "a page was loaded again")
 
 
 def saved(name):

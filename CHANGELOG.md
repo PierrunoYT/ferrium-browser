@@ -13,6 +13,7 @@ Notable changes to Ferrium are listed here. The format follows
 - A choice of search engines for the address bar and the start page: DuckDuckGo, Bing, Brave Search, Ecosia,
   Google, Qwant and Startpage. It is in the new "Settings" next to the bookmarks and history, which Ctrl+,
   (⌘, on macOS) opens, too.
+- The address bar suggests open tabs. Choosing one switches to it, rather than opening the page again.
 
 ### Fixed
 
