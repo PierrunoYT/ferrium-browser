@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/logo.svg" alt="Ferrium logo: a ferret in a rust-orange iron nut" width="160"></p>
+<p align="center"><img src="assets/logo.svg" alt="Ferrium logo: a ferret in a rust-orange hexagon" width="160"></p>
 
 <h1 align="center">Ferrium Browser</h1>
 
