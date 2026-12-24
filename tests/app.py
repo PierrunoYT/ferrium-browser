@@ -144,7 +144,9 @@ def wait_for(what, check, seconds=15):
         if result := check():
             return result
         time.sleep(0.1)
-    raise AssertionError(f"{what}; the title is {app.title()!r}")
+    # Keys that went elsewhere look like a page that does not open.
+    focus = "" if MAC else f"; window {output('xdotool', 'getwindowfocus')} has the keyboard, not {app.window()}"
+    raise AssertionError(f"{what}; the title is {app.title()!r}{focus}")
 
 
 class App:
@@ -282,16 +284,12 @@ class App:
 
     def shield(self):
         """What screen readers say about the shield."""
-        return self.said("Block ads on this site")
-
-    def said(self, text):
-        """What screen readers say about the first thing whose description starts with this. Only for macOS."""
-        return self.script(f"""
+        return self.script("""
             set found to entire contents of window 1
             repeat with element in found
               try
                 set said to description of element
-                if said starts with "{text}" then return said
+                if said starts with "Block ads on this site" then return said
               end try
             end repeat""")
 
@@ -301,15 +299,22 @@ class App:
         return left + 6 + 181, top + TITLE_BAR + 22
 
     def sound(self):
-        """How the button that mutes the first tab looks, or on macOS, what screen readers say about it."""
-        if MAC:
-            return self.said("Mute tab") or self.said("Unmute tab")
+        """The pixels of the button that mutes the first tab. Screen readers on macOS do not see it, as it is a
+        part of the tab."""
         x, y = self.speaker()
         # Without the edge of the button, which shows the keyboard focus.
-        command = ["import", "-window", "root", "-crop", f"16x16+{x - 8}+{y - 8}", "-depth", "8", "rgb:-"]
-        pixels = subprocess.run(command, capture_output=True).stdout
+        x, y, size = x - 8, y - 8, 16
+        if MAC:
+            png, bmp = str(self.home / "sound.png"), self.home / "sound.bmp"
+            output("screencapture", "-x", "-R", f"{x},{y},{size},{size}", png)
+            output("sips", "-s", "format", "bmp", png, "--out", str(bmp))
+            content = bmp.read_bytes()
+            pixels, depth = content[int.from_bytes(content[10:14], "little"):], content[28] // 8
+        else:
+            command = ["import", "-window", "root", "-crop", f"{size}x{size}+{x}+{y}", "-depth", "8", "rgb:-"]
+            pixels, depth = subprocess.run(command, capture_output=True).stdout, 3
         # Nothing but the color of the tab.
-        return b"" if pixels == pixels[:3] * (len(pixels) // 3) else pixels
+        return b"" if pixels == pixels[:depth] * (len(pixels) // depth) else pixels
 
     def screenshot(self, name):
         SHOTS.mkdir(parents=True, exist_ok=True)
@@ -363,6 +368,11 @@ def test_hides_elements_from_the_first_page_on():
     wait_title("third probe=undefined plain=block")
     app.press("back")
     wait_title("second probe=true plain=none")
+    app.press("forward")
+    wait_title("third probe=undefined plain=block")
+    # The other tests need the rules on this site.
+    app.click_shield()
+    wait_title("third probe=true plain=none")
 
 
 def test_shows_a_notice_and_goes_past_it():
@@ -521,7 +531,7 @@ def test_mutes_a_tab():
     wait_title("playing")
     playing = wait_for("the tab does not show that it plays sound", app.sound)
     app.press("mute")
-    wait_for("the tab does not show that it is muted", lambda: app.sound() not in ("", b"", playing))
+    wait_for("the tab does not show that it is muted", lambda: app.sound() not in (b"", playing))
     # The button also works while another tab is active, and does not switch to its own.
     app.press("new tab")
     wait_title("New tab")
@@ -601,8 +611,9 @@ def test_forgets_private_windows():
     wait_title("public")
     visit_site_that_keeps("again", True)
     app.stop()
-    app.start("--private")
-    wait_title("New tab - Private")
+    # Without a page, the toolbar might not be ready for the keys yet.
+    app.start("--private", url("a", "hidden"))
+    wait_title("hidden")
     visit_site_that_keeps("later", False)
     app.stop()
     names = [url("a", name) for name in ("public", "again", "hidden", "secret", "private", "later")]
