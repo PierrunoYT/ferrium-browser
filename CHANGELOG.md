@@ -16,6 +16,8 @@ Notable changes to Ferrium are listed here. The format follows
 - The address bar suggests open tabs. Choosing one switches to it, rather than opening the page again.
 - Tabs that play sound show a speaker. Clicking it mutes the tab, as does Ctrl+M (⌃M on macOS) for the tab you
   are on.
+- Private windows. Ctrl+Shift+N (⇧⌘N on macOS) or a button in the settings opens one. When you close it,
+  Ferrium forgets its pages, cookies and logins. Bookmarks, downloads and changes to ad blocking stay.
 
 ### Fixed
 

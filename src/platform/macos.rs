@@ -37,7 +37,8 @@ use objc2_web_kit::{
     WKBackForwardListItem, WKContentRuleList, WKContentRuleListStore, WKContentWorld, WKFindConfiguration,
     WKFindResult, WKFrameInfo, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
     WKNavigationDelegate, WKNavigationType, WKUIDelegate,
-    WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView,
+    WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration,
+    WKWebsiteDataStore,
 };
 use tao::{
     event_loop::{EventLoop, EventLoopProxy},
@@ -106,6 +107,9 @@ pub struct Host {
     commands: RefCell<Vec<(MenuId, Command)>>,
     shell_focused: Rc<Cell<bool>>,
     focus: OnceCell<Retained<FocusObserver>>,
+    /// Where the websites in a private window keep their data, in memory. wry would give each tab its own, so
+    /// that they would not share logins.
+    private_data: Option<Retained<WKWebsiteDataStore>>,
 }
 
 impl Host {
@@ -113,6 +117,7 @@ impl Host {
         _window: &Window,
         _proxy: &EventLoopProxy<UserEvent>,
         shell_focused: &Rc<Cell<bool>>,
+        private: bool,
     ) -> Result<Self, Box<dyn Error>> {
         // Without this, macOS adds its own tab bar for windows to the View menu.
         let mtm = MainThreadMarker::new().ok_or(wry::Error::NotMainThread)?;
@@ -126,6 +131,7 @@ impl Host {
             commands: RefCell::new(commands),
             shell_focused: shell_focused.clone(),
             focus: OnceCell::new(),
+            private_data: private.then(|| unsafe { WKWebsiteDataStore::nonPersistentDataStore(mtm) }),
         })
     }
 
@@ -152,7 +158,12 @@ impl Host {
                 let own = WKUserContentController::new(mtm);
                 opener.target_configuration.setUserContentController(&own);
             }
+            // It also has the data store of that page, so popups of private pages are private.
             builder = builder.with_webview_configuration(opener.target_configuration);
+        } else if let Some(private_data) = &self.private_data {
+            let configuration = unsafe { WKWebViewConfiguration::new(private_data.mtm()) };
+            unsafe { configuration.setWebsiteDataStore(private_data) };
+            builder = builder.with_webview_configuration(configuration);
         }
         let tab = builder
             .with_user_agent(USER_AGENT)
@@ -210,6 +221,7 @@ fn menu(commands: &mut Vec<(MenuId, Command)>) -> muda::Result<Menu> {
         true,
         &[
             &item("New Tab", cmd, Code::KeyT, Command::NewTab),
+            &item("New Private Window", cmd | Modifiers::SHIFT, Code::KeyN, Command::NewPrivateWindow),
             &item("Open Location…", cmd, Code::KeyL, Command::FocusAddress),
             &item(
                 "Reopen Closed Tab",

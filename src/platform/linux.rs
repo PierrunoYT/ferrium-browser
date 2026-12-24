@@ -9,11 +9,15 @@ use std::{
     env,
     error::Error,
     ffi::CString,
-    fs,
-    path::PathBuf,
-    process::Command,
+    fs::{self, DirBuilder, File},
+    io,
+    os::unix::fs::DirBuilderExt,
+    path::{Path, PathBuf},
+    process::{self, Command},
     ptr::{self, NonNull},
     rc::Rc,
+    thread,
+    time::Duration,
 };
 
 use gtk::{
@@ -58,6 +62,9 @@ pub type Opener = NewWindowOpener;
 
 /// The key of the `Content` that a webview uses.
 const CONTENT: &str = "ferrium-content";
+
+/// How the names of the folders with private data start. The number of the process follows.
+const PRIVATE_DATA: &str = "ferrium-private-";
 
 /// Where scripts run that the page must not change.
 const WORLD: &str = "ferrium";
@@ -111,6 +118,68 @@ pub fn data_dir() -> Option<PathBuf> {
     Some(base.join("ferrium"))
 }
 
+/// Where the websites in a private window keep their data. It is deleted when this is dropped.
+///
+/// WebKitGTK can also keep it to itself, but wry only offers that for each tab alone. Tabs would then not share
+/// logins.
+pub struct PrivateData {
+    folder: PathBuf,
+    /// Locked while the window is open.
+    _lock: File,
+}
+
+impl PrivateData {
+    /// Fails if there is no folder in memory, as deleted files can often be restored from a disk.
+    pub fn new() -> io::Result<Self> {
+        let create = |parent: PathBuf| {
+            let folder = parent.join(format!("{PRIVATE_DATA}{}", process::id()));
+            DirBuilder::new().mode(0o700).create(&folder)?;
+            let lock = File::open(&folder)?;
+            lock.try_lock()?;
+            Ok::<_, io::Error>(Self { folder, _lock: lock })
+        };
+        let missing = || io::Error::other("There is no folder in memory for private data.");
+        folders_in_memory().find_map(|parent| create(parent).ok()).ok_or_else(missing)
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+}
+
+impl Drop for PrivateData {
+    fn drop(&mut self) {
+        // The processes of WebKitGTK may still save something while they end.
+        for _ in 0..20 {
+            let _ = fs::remove_dir_all(&self.folder);
+            thread::sleep(Duration::from_millis(20));
+            if !self.folder.exists() {
+                return;
+            }
+        }
+        eprintln!("ferrium: cannot delete {}", self.folder.display());
+    }
+}
+
+fn folders_in_memory() -> impl Iterator<Item = PathBuf> {
+    [Some("/dev/shm".into()), env::var_os("XDG_RUNTIME_DIR")].into_iter().flatten().map(PathBuf::from)
+}
+
+/// Deletes what private windows left behind that did not close properly.
+pub fn delete_left_private_data() {
+    let entries = folders_in_memory().filter_map(|folder| fs::read_dir(folder).ok()).flatten();
+    for entry in entries.flatten() {
+        let is_private = entry.file_name().to_string_lossy().starts_with(PRIVATE_DATA);
+        // Links count as neither. The folders of other users cannot be deleted.
+        if is_private
+            && entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && File::open(entry.path()).is_ok_and(|folder| folder.try_lock().is_ok())
+        {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 pub fn with_icon(
     builder: WindowBuilder,
     _event_loop: &EventLoop<UserEvent>,
@@ -152,6 +221,8 @@ impl Host {
         window: &Window,
         proxy: &EventLoopProxy<UserEvent>,
         _shell_focused: &Rc<Cell<bool>>,
+        // `PrivateData` is all that a private window needs.
+        _private: bool,
     ) -> Result<Self, Box<dyn Error>> {
         let content = window.default_vbox().ok_or("the window has no container")?;
         let shell = gtk::Box::new(gtk::Orientation::Vertical, 0);

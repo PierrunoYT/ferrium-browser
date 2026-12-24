@@ -41,6 +41,7 @@
   }
   input::placeholder { color: var(--muted); opacity: 1; }
   input:focus, a:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+  p { max-width: 560px; margin: 20px 0 0; color: var(--muted); font-size: 14px; line-height: 1.5; text-align: center; }
   ul {
     display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 174px)); gap: 8px; justify-content: center;
     width: 100%; max-width: 720px; margin: 32px 0 0; padding: 0; list-style: none;
@@ -57,5 +58,6 @@
 <form id="search" action="https://duckduckgo.com/" role="search">
   <input id="query" name="q" aria-label="Search the web" placeholder="Search the web" autocomplete="off" required>
 </form>
+<p id="private" hidden>This window is private. When you close it, Ferrium forgets its pages, cookies and logins. Bookmarks, downloads and changes to ad blocking stay. Websites and your network still see your visits.</p>
 <ul id="bookmarks" aria-label="Bookmarks"></ul>
 </html>

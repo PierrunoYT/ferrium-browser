@@ -111,6 +111,7 @@ pub fn with_icon(
 pub struct Host {
     proxy: EventLoopProxy<UserEvent>,
     shell_focused: Rc<Cell<bool>>,
+    private: bool,
 }
 
 impl Host {
@@ -118,8 +119,9 @@ impl Host {
         _window: &Window,
         proxy: &EventLoopProxy<UserEvent>,
         shell_focused: &Rc<Cell<bool>>,
+        private: bool,
     ) -> Result<Self, Box<dyn Error>> {
-        Ok(Self { proxy: proxy.clone(), shell_focused: shell_focused.clone() })
+        Ok(Self { proxy: proxy.clone(), shell_focused: shell_focused.clone(), private })
     }
 
     pub fn build_shell(&self, window: &Window, builder: WebViewBuilder) -> wry::Result<WebView> {
@@ -151,8 +153,15 @@ impl Host {
         let tab = builder
             // Sharing the environment shares the cookies and lets popups reach their opener.
             .with_environment(shell.environment())
+            // All private tabs share their data, which WebView2 forgets after the last one.
+            .with_incognito(self.private)
             .with_bounds(page_bounds(window, true))
             .build_as_child(window)?;
+        // With an older runtime, wry makes a normal tab without saying so.
+        if self.private && !is_private(&tab.webview()).unwrap_or(false) {
+            let message = "Private windows need a newer version of the WebView2 Runtime.";
+            return Err(std::io::Error::other(message).into());
+        }
         self.attach_input(&tab.controller(), false)?;
         // Suggestions of the address bar cover the page, so the shell has to be in front.
         unsafe {
@@ -213,6 +222,13 @@ impl Host {
     }
 }
 
+/// Whether WebView2 forgets what this tab does.
+fn is_private(webview: &ICoreWebView2) -> windows::core::Result<bool> {
+    let mut private = BOOL::default();
+    unsafe { webview.cast::<ICoreWebView2_13>()?.Profile()?.IsInPrivateModeEnabled(&mut private) }?;
+    Ok(private.as_bool())
+}
+
 fn on_process_failed(
     webview: &ICoreWebView2,
     failed: impl Fn(COREWEBVIEW2_PROCESS_FAILED_KIND) + 'static,
@@ -266,7 +282,8 @@ pub fn attach_tab(
     unsafe {
         let settings = webview.Settings()?;
         settings.SetIsStatusBarEnabled(true)?;
-        settings.cast::<ICoreWebView2Settings4>()?.SetIsPasswordAutosaveEnabled(true)?;
+        let private = is_private(&webview).unwrap_or(false);
+        settings.cast::<ICoreWebView2Settings4>()?.SetIsPasswordAutosaveEnabled(!private)?;
 
         // A navigation that replaces another one starts before the other one completes.
         let latest = Rc::new(Cell::new(None));

@@ -88,7 +88,7 @@ jobs:
           }
           # An error message also keeps Ferrium running, but only a working page runs this script.
           $page = New-Item -ItemType Directory "$env:RUNNER_TEMP\page"
-          Set-Content "$page\index.html" "<script>fetch('loaded')</script>"
+          Set-Content "$page\index.html" "<script>fetch('loaded' + location.search)</script>"
           $requests = "$env:RUNNER_TEMP\requests.log"
           $server = Start-Process python '-m', 'http.server', '8000', '--bind', '127.0.0.1', '--directory', $page -RedirectStandardError $requests -NoNewWindow -PassThru
           Start-Sleep 3
@@ -96,6 +96,16 @@ jobs:
           for ($i = 0; -not (Select-String 'GET /loaded' $requests -Quiet) -and $i -lt 60; $i++) { Start-Sleep 1 }
           Get-Content $requests
           if (-not (Select-String 'GET /loaded' $requests -Quiet)) { throw 'The page did not load.' }
+
+          # Ferrium loads nothing if WebView2 does not make the tab private.
+          $private = Start-Process "$app\ferrium.exe" '--private', 'http://127.0.0.1:8000/?private' -PassThru
+          for ($i = 0; -not (Select-String 'GET /loaded\?private' $requests -Quiet) -and $i -lt 60; $i++) { Start-Sleep 1 }
+          if (-not (Select-String 'GET /loaded\?private' $requests -Quiet)) { throw 'The page did not load in a private window.' }
+          Start-Sleep 2
+          $private.CloseMainWindow() | Out-Null
+          if (-not $private.WaitForExit(10000)) { throw 'The private window did not close.' }
+          if (-not (Select-String '127.0.0.1:8000' "$profileDir\history.jsonl" -SimpleMatch -Quiet)) { throw 'The history is missing.' }
+          if (Select-String '?private' "$profileDir\*.json*" -SimpleMatch -Quiet) { throw 'Ferrium remembers the private window.' }
           Stop-Process $server
           if ($ferrium.HasExited) { throw "Ferrium exited with $($ferrium.ExitCode)." }
           if (-not (Test-Path $profileDir)) { throw 'Ferrium did not create its profile.' }

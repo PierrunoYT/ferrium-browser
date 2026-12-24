@@ -62,7 +62,11 @@ that websites cannot reach them. It is in front of the pages and becomes higher 
   `window.opener`.
 - **Keep `BROWSER_ARGS`.** The defaults in `wry` turn SmartScreen off.
 - **Create every tab with the toolbar's WebView2 environment**, so that all tabs share cookies.
-- **Drop `App` before the process exits**, so that WebView2 can save cookies.
+- **Nothing about a private window may reach the disk**, unless the user keeps it on purpose, such as a
+  bookmark. It is a process of its own, started with `--private`. Whatever saves something must check
+  `App::private`. If its tabs cannot be private, it must not open. Do not use `with_incognito` on macOS and
+  Linux: it gives each tab its own cookies.
+- **Drop `App` before the process exits**, so that WebView2 can save cookies, and private data on Linux goes.
 - **Never load `javascript:` addresses typed by the user.** They are searched instead.
 - **The scripts of the ad blocker must be in place before a page loads.** WebView2 adds them asynchronously,
   which is too late for the first page of a tab, so `TabBlocker::prepare` waits for them. Do not hold back
@@ -85,8 +89,8 @@ that websites cannot reach them. It is in front of the pages and becomes higher 
 
 Unit tests do not cover the window. After changing tabs, popups, shortcuts, focus or fullscreen, run
 the app and try the change. On macOS and Linux, `tests/app.py` covers the ad blocker, the history around it,
-moving and muting tabs, switching to them from the address bar and choosing the search engine. Its first lines
-say what it needs. It clicks at fixed places, so update it when the toolbar changes.
+moving and muting tabs, switching to them from the address bar, choosing the search engine and private windows.
+Its first lines say what it needs. It clicks at fixed places, so update it when the toolbar changes.
 
 - Do not touch the user's profile: set `LOCALAPPDATA` on Windows or `XDG_DATA_HOME` on Linux to a
   temporary folder. On macOS, `cargo run` has its own profile, separate from the installed app.

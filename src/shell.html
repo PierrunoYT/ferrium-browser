@@ -29,6 +29,8 @@
       --accent: #e8794a;
     }
   }
+  :root.private { --strip: #cfc3e0; }
+  @media (prefers-color-scheme: dark) { :root.private { --strip: #33264d; } }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
   body {
@@ -46,6 +48,7 @@
 
   #strip { display: flex; align-items: end; height: 38px; padding: 0 6px; background: var(--strip); }
   #tabs { display: flex; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+  #private { flex: none; margin-left: auto; padding: 0 10px; line-height: 32px; font-weight: 600; }
   .tab {
     flex: 0 1 auto; display: flex; align-items: center; gap: 6px; width: 220px; min-width: 72px; height: 32px;
     padding: 0 4px 0 12px; border-radius: 8px 8px 0 0; color: var(--muted);
@@ -134,10 +137,11 @@
   #panel.scrolling { overflow-y: auto; }
   #panel.scrolling #items { flex: none; padding: 0; overflow: visible; }
   #panel.scrolling #empty { padding: 0 12px 24px; }
-  #blocker, #engines { padding: 0 12px; }
+  #blocker, #engines, #privacy { padding: 0 12px; }
   #engines { margin: 0; border: 0; }
-  #blocker h2, #engines legend { margin: 12px 0 4px; padding: 0; font-size: 14px; font-weight: 600; }
-  #blocker p, #engines p { margin: 0 0 8px; color: var(--muted); }
+  #privacy { padding-bottom: 24px; }
+  #panel h2, #engines legend { margin: 12px 0 4px; padding: 0; font-size: 14px; font-weight: 600; }
+  #blocker p, #engines p, #privacy p { margin: 0 0 8px; color: var(--muted); }
   #engines label { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; border-radius: 8px; }
   #engines label:hover { background: var(--hover); }
   #engines input { margin: 0; accent-color: var(--accent); }
@@ -148,7 +152,7 @@
   #rules { display: block; height: 120px; resize: vertical; font: 12px/1.6 Consolas, ui-monospace, monospace; white-space: pre; }
   #rules:focus, #list:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
   #blocker form { display: flex; gap: 8px; }
-  #blocker .text { width: auto; padding: 0 12px; background: var(--field); }
+  #panel .text { width: auto; padding: 0 12px; background: var(--field); }
   #save { margin-top: 8px; }
   #lists-added { margin: 4px 0 0; padding: 0; list-style: none; }
   #lists-added li { display: flex; align-items: center; }
@@ -158,6 +162,7 @@
 <div id="strip">
   <div id="tabs" role="tablist" aria-label="Tabs"></div>
   <button id="new" aria-label="New tab"><svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg></button>
+  <span id="private" title="Ferrium forgets the pages, cookies and logins of this window when you close it" hidden>Private</span>
 </div>
 <div id="bar">
   <button id="back" aria-label="Back"><svg viewBox="0 0 16 16"><path d="M13 8H3m4.5-4.5L3 8l4.500 4.500"/></svg></button>
@@ -199,6 +204,11 @@
     <p>For the address bar and the start page.</p>
     <div></div>
   </fieldset>
+  <div id="privacy" hidden>
+    <h2>Private windows</h2>
+    <p>Ferrium forgets their pages, cookies and logins when you close them. Bookmarks, downloads and changes to ad blocking stay.</p>
+    <button id="openPrivate" class="text">New private window</button>
+  </div>
   <div id="blocker" hidden>
     <h2>My rules</h2>
     <p>One per line, in the format of uBlock Origin. The target in the address bar adds rules for elements you click.</p>
@@ -309,6 +319,8 @@
     if (state && state.url !== next.url) { searched = false; $("matches").textContent = ""; }
     state = next;
 
+    document.documentElement.classList.toggle("private", next.private);
+    $("private").hidden = !next.private;
     const open = new Set(next.tabs.map(tab => tab.id));
     for (const [id, tab] of tabs) {
       if (!open.has(id)) { tab.remove(); tabs.delete(id); }
@@ -385,7 +397,7 @@
     $("enable").hidden = $("blocker").hidden = panel !== "adBlocking";
     $("panel").classList.toggle("scrolling", panel === "adBlocking" || panel === "settings");
     $("search").hidden = panel === "settings";
-    $("engines").hidden = panel !== "settings";
+    $("engines").hidden = $("privacy").hidden = panel !== "settings";
     askToClear(false);
     if (panel) $("search").focus();
   }
@@ -593,6 +605,8 @@
     else if (event.key === "Enter" && event.target === $("needle")) find(event.shiftKey, true);
   };
 
+  $("openPrivate").title = hint("New private window", "Ctrl+Shift+N", "⇧⌘N");
+  $("openPrivate").onclick = () => send("newPrivateWindow");
   $("new").onclick = () => send("newTab");
   $("back").onclick = () => send("back");
   $("forward").onclick = () => send("forward");

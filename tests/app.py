@@ -15,6 +15,7 @@ Linux needs `xdotool`, and `import` from ImageMagick for screenshots. Failed tes
 import os
 import plistlib
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -85,7 +86,7 @@ class Server(BaseHTTPRequestHandler):
         host = self.headers["Host"].split(".")[0]
         address = urlparse(self.path)
         query = {name: values[0] for name, values in parse_qs(address.query).items()}
-        requests.append((host, self.command, self.path, self.headers.get("Referer", "")))
+        requests.append((host, self.command, self.path, self.headers.get("Referer", ""), self.headers.get("Cookie", "")))
         name = address.path.strip("/")
         if name == "redirect":
             self.send_response(302)
@@ -101,6 +102,9 @@ class Server(BaseHTTPRequestHandler):
         if "form" in query:
             content += (f'<form method="post" action="{query["form"].replace("&", "&amp;")}">'
                         '<input type="hidden" name="field" value="kept"><button>send</button></form>')
+        if "keep" in query:
+            # Tells what the site has kept from the visit before.
+            content += '<script>fetch("stored?" + localStorage.kept); localStorage.kept = "yes";</script>'
         if "tone" in query:
             content += f"<button onclick='{TONE}'>play</button>"
         for number in range(int(query.get("ads", 0))):
@@ -113,6 +117,8 @@ class Server(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
+        if "keep" in query:
+            self.send_header("Set-Cookie", "kept=yes; Max-Age=86400")
         self.end_headers()
         self.wfile.write(body)
 
@@ -207,8 +213,9 @@ class App:
                    "reload": 'keystroke "r"', "close tab": 'keystroke "w"', "quit": 'keystroke "q"',
                    "new tab": 'keystroke "t"', "first tab": 'keystroke "1"', "second tab": 'keystroke "2"',
                    "last tab": 'keystroke "9"', "settings": 'keystroke ","', "move left": "key code 116", "move right": "key code 121",
-                   "mute": 'keystroke "m"'}[action]
+                   "mute": 'keystroke "m"', "private window": 'keystroke "n"'}[action]
             held = ("{control down, shift down}" if action.startswith("move")
+                    else "{command down, shift down}" if action == "private window"
                     else "control down" if action == "mute" else "command down")
             self.script(f"{key} using {held}")
         else:
@@ -216,7 +223,7 @@ class App:
                                       "reload": "F5", "close tab": "ctrl+w", "new tab": "ctrl+t",
                                       "first tab": "ctrl+1", "second tab": "ctrl+2", "last tab": "ctrl+9",
                                       "settings": "ctrl+comma", "move left": "ctrl+shift+Prior", "move right": "ctrl+shift+Next",
-                                      "mute": "ctrl+m"}[action])
+                                      "mute": "ctrl+m", "private window": "ctrl+shift+n"}[action])
 
     def arrow_down(self):
         self.script("key code 125") if MAC else output("xdotool", "key", "Down")
@@ -561,6 +568,63 @@ def test_searches_with_the_chosen_engine():
     app.go("ferret")
     # Ferrium saves the address before the site answers.
     wait_for("the search went elsewhere", lambda: "https://www.bing.com/search?q=ferret" in saved("session.json"))
+
+
+def visit_site_that_keeps(name, kept):
+    """Opens a page that keeps a cookie and other data, and checks whether the site still had them."""
+    app.go(url("a", name, keep=1))
+    wait_title(name)
+    stored = wait_for("the page did not tell what it had kept", lambda: seen("a", "/stored"))
+    cookie = seen("a", f"/{name}?")[0][4]
+    check(stored[0][2] == f"/stored?{'yes' if kept else 'undefined'}", f"the site had {stored[0][2]!r}")
+    check(cookie == ("kept=yes" if kept else ""), f"the site had the cookie {cookie!r}")
+    requests.clear()
+
+
+def test_forgets_private_windows():
+    app.start_anew()
+    visit_site_that_keeps("public", False)
+    app.stop()
+    app.start("--private", url("a", "hidden"))
+    wait_title("hidden")
+    check(app.title().endswith(" - Private - Ferrium"), "the window does not look private")
+    visit_site_that_keeps("secret", False)
+    # The tabs of the window share what sites keep.
+    app.press("new tab")
+    wait_title("New tab - Private")
+    visit_site_that_keeps("private", True)
+    app.press("close tab")
+    wait_title("secret")
+    app.press("close tab")
+    wait_for("closing the last tab did not end Ferrium", lambda: app.process.poll() is not None)
+    app.start()
+    wait_title("public")
+    visit_site_that_keeps("again", True)
+    app.stop()
+    app.start("--private")
+    wait_title("New tab - Private")
+    visit_site_that_keeps("later", False)
+    app.stop()
+    names = [url("a", name) for name in ("public", "again", "hidden", "secret", "private", "later")]
+    known = [name for name in names if name in saved("history.jsonl") + saved("session.json")]
+    check(known == names[:2], f"Ferrium remembers {known}")
+    app.start()
+
+
+def test_opens_a_private_window():
+    app.start_anew()
+    app.press("private window")
+    child = ["pgrep", "-P", str(app.process.pid), "-f", "--", "--private"]
+    window = int(wait_for("no private window opened", lambda: output(*child), 30))
+    try:
+        if MAC:
+            title = lambda: output("osascript", "-e", 'tell application "System Events" to get name of window 1 of '
+                                   f"(first process whose unix id is {window})")
+        else:
+            title = lambda: output("xdotool", "search", "--name", "Private - Ferrium$", "getwindowname")
+        wait_for("the private window has no title", lambda: title() == "New tab - Private - Ferrium", 60)
+    finally:
+        os.kill(window, signal.SIGTERM)
 
 
 def test_keeps_the_notice_after_a_restart():

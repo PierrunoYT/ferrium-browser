@@ -33,6 +33,7 @@ pub fn shortcut(key: Key, modifiers: Modifiers) -> Option<Command> {
     Some(match (ctrl, shift, alt, key) {
         (true, false, false, Char('t')) => Command::NewTab,
         (true, true, false, Char('t')) => Command::ReopenTab,
+        (true, true, false, Char('n')) => Command::NewPrivateWindow,
         (true, false, false, Char('w') | Function(4)) => Command::CloseActiveTab,
         (true, false, false, Char('m')) => Command::ToggleMute(None),
         (true, false, false, Char('l')) | (false, false, true, Char('d')) => Command::FocusAddress,

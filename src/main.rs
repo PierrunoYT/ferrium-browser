@@ -54,6 +54,8 @@ const SHELL_HEIGHT: f64 = 82.0;
 const ZOOM_STEP: f64 = 1.1;
 /// How many closed tabs can be reopened.
 const MAX_CLOSED_TABS: usize = 25;
+/// The argument that opens a private window.
+const PRIVATE: &str = "--private";
 /// How many visited pages the history shows. Searching finds the others.
 const MAX_SHOWN_PAGES: usize = 500;
 
@@ -66,6 +68,8 @@ enum Command {
     /// The shell page has loaded and can be rendered.
     Ready,
     NewTab,
+    /// Opens a window that forgets everything when it is closed.
+    NewPrivateWindow,
     SelectTab(TabId),
     /// Selects a tab instead of opening its page here, and closes this tab if it is a new one.
     SwitchToTab(TabId),
@@ -313,6 +317,7 @@ struct ShellState<'a> {
     /// How many requests of this page were blocked, if the engine tells.
     blocked: Option<u32>,
     panel: Option<Panel>,
+    private: bool,
 }
 
 #[derive(Serialize)]
@@ -382,6 +387,9 @@ struct TabFactory {
     next_id: Cell<TabId>,
     proxy: EventLoopProxy<UserEvent>,
     blocker: Rc<Blocker>,
+    /// The folder of the context if the window is private. Goes last, as the context still writes to it.
+    #[cfg(target_os = "linux")]
+    _private_data: Option<platform::PrivateData>,
 }
 
 impl TabFactory {
@@ -530,7 +538,11 @@ struct App {
     tabs: Vec<Tab>,
     /// The last one was closed last.
     closed_tabs: Vec<ClosedTab>,
-    /// `None` if another running Ferrium keeps its tabs there, or if the profile cannot be written.
+    /// Whether to forget everything when the window closes, except for what the user keeps on purpose, such as
+    /// bookmarks. A private window has its own process.
+    private: bool,
+    /// `None` if another running Ferrium keeps its tabs there, if the profile cannot be written, or if the
+    /// window is private.
     session: Option<SessionFile>,
     bookmarks: Bookmarks,
     history: History,
@@ -554,6 +566,10 @@ struct App {
 
 impl App {
     fn new(event_loop: &EventLoop<UserEvent>) -> Result<Self, Box<dyn std::error::Error>> {
+        // Unlike `args`, this accepts file names that are not valid Unicode.
+        let arguments = env::args_os().skip(1).map(|arg| arg.to_string_lossy().into_owned());
+        let (options, arguments): (Vec<_>, Vec<_>) = arguments.partition(|argument| argument == PRIVATE);
+        let private = !options.is_empty();
         let folder = platform::profile_dir().ok_or("the folder for the browser profile is unknown")?;
         let blocker = Rc::new(Blocker::open(&folder));
         let window = WindowBuilder::new()
@@ -564,8 +580,18 @@ impl App {
         let proxy = event_loop.create_proxy();
         let shell_focused = Rc::new(Cell::new(false));
 
-        let host = platform::Host::new(&window, &proxy, &shell_focused)?;
+        let host = platform::Host::new(&window, &proxy, &shell_focused, private)?;
+        #[cfg(not(target_os = "linux"))]
         let mut context = WebContext::new(platform::data_dir());
+        #[cfg(target_os = "linux")]
+        platform::delete_left_private_data();
+        #[cfg(target_os = "linux")]
+        let private_data = private.then(platform::PrivateData::new).transpose()?;
+        #[cfg(target_os = "linux")]
+        let mut context = WebContext::new(match &private_data {
+            Some(data) => Some(data.folder().to_owned()),
+            None => platform::data_dir(),
+        });
         // WebKitGTK reports the downloads of all webviews of a context together.
         #[cfg(target_os = "linux")]
         platform::enable_sandbox(with_downloads(
@@ -585,7 +611,8 @@ impl App {
                 }
             });
         let shell = host.build_shell(&window, shell)?;
-        let session = SessionFile::open(&folder).unwrap_or_else(|error| {
+        let session = if private { Ok(None) } else { SessionFile::open(&folder) };
+        let session = session.unwrap_or_else(|error| {
             eprintln!("ferrium: cannot save the open tabs: {error}");
             None
         });
@@ -597,6 +624,7 @@ impl App {
         let mut app = Self {
             tabs: Vec::new(),
             closed_tabs: Vec::new(),
+            private,
             session,
             history: History::open(&folder),
             settings: SettingsFile::open(&folder),
@@ -611,6 +639,8 @@ impl App {
                 next_id: Cell::new(0),
                 proxy,
                 blocker,
+                #[cfg(target_os = "linux")]
+                _private_data: private_data,
             }),
             bookmarks,
             active: 0,
@@ -620,16 +650,17 @@ impl App {
             reopen: None,
             shell_focused,
         };
-        // Unlike `args`, this accepts file names that are not valid Unicode.
-        let arguments = env::args_os().skip(1).map(|arg| arg.to_string_lossy().into_owned());
         #[cfg(windows)]
-        let reopen = reopen_file().and_then(|file| Some((std::fs::read_to_string(&file).ok()?, file)));
+        let reopen = reopen_file().filter(|_| !private);
+        #[cfg(windows)]
+        let reopen = reopen.and_then(|file| Some((std::fs::read_to_string(&file).ok()?, file)));
         #[cfg(windows)]
         let arguments = arguments
+            .into_iter()
             .chain(reopen.iter().flat_map(|(addresses, _)| addresses.lines().map(str::to_owned)));
         let engine = app.settings.get().search;
         let urls: Vec<String> =
-            arguments.filter_map(|argument| address::resolve(&argument, engine)).collect();
+            arguments.into_iter().filter_map(|argument| address::resolve(&argument, engine)).collect();
         let mut active = 0;
         if let Some(session) = &app.session {
             let Session { tabs, active: last } = session.saved();
@@ -905,7 +936,7 @@ impl App {
     /// has just been loaded.
     fn record_visit(&mut self, index: usize, loaded: bool) {
         let tab = &mut self.tabs[index];
-        if tab.failed.as_ref() == Some(&tab.url) {
+        if self.private || tab.failed.as_ref() == Some(&tab.url) {
             return;
         }
         let Some(url) = tab.lasting_url().map(Cow::into_owned) else { return };
@@ -1016,7 +1047,8 @@ impl App {
     fn fill_start_page(&self, tab: &Tab) -> wry::Result<()> {
         match &tab.page {
             Some(Page { webview, .. }) if tab.url == START => {
-                webview.evaluate_script(&start::script(self.bookmarks.list(), self.settings.get().search))
+                let engine = self.settings.get().search;
+                webview.evaluate_script(&start::script(self.bookmarks.list(), engine, self.private))
             }
             _ => Ok(()),
         }
@@ -1224,6 +1256,12 @@ impl App {
             Command::NewTab => {
                 self.open_tab(Some(START))?;
                 self.focus_address()?;
+            }
+            Command::NewPrivateWindow => {
+                if let Err(error) = open_private_window() {
+                    eprintln!("ferrium: cannot open a private window: {error}");
+                    self.notify("Could not open a private window")?;
+                }
             }
             Command::SelectTab(id) => {
                 if let Some(index) = self.position(id) {
@@ -1487,7 +1525,8 @@ impl App {
     fn render(&self) -> wry::Result<()> {
         let tab = &self.tabs[self.active];
         let title = if tab.title.is_empty() { "New tab" } else { &tab.title };
-        self.factory.window.set_title(&format!("{title} - Ferrium"));
+        let name = if self.private { "Private - Ferrium" } else { "Ferrium" };
+        self.factory.window.set_title(&format!("{title} - {name}"));
 
         let blocker = &self.factory.blocker;
         let web_page = tab.lasting_url().filter(|url| url.starts_with("http") && blocker.is_enabled());
@@ -1513,6 +1552,7 @@ impl App {
             blocking_enabled: blocker.is_enabled(),
             blocked: tab.page.as_ref().and_then(|page| platform::blocked_requests(&page.hooks)),
             panel: self.panel,
+            private: self.private,
         };
         self.call_shell("render", &state)
     }
@@ -1545,6 +1585,14 @@ impl App {
         }
         Ok(true)
     }
+}
+
+/// Starts Ferrium once more, as all tabs of a process share their data.
+fn open_private_window() -> std::io::Result<()> {
+    let mut window = std::process::Command::new(env::current_exe()?).arg(PRIVATE).spawn()?;
+    // macOS and Linux keep a process that has ended until someone asks for its result.
+    std::thread::spawn(move || window.wait());
+    Ok(())
 }
 
 /// The addresses to reopen after a crash if they are not in the session file, one per line. They can be too
@@ -1609,12 +1657,18 @@ fn main() {
                 // The event loop exits the process without dropping its state, and the engines need
                 // a clean shutdown to save cookies.
                 #[cfg(windows)]
-                let reopen = browser.reopen.take();
+                let (reopen, private) = (browser.reopen.take(), browser.private);
                 app = None;
                 *control_flow = ControlFlow::Exit;
                 #[cfg(windows)]
-                if let Some(addresses) = reopen {
-                    restart(&addresses);
+                match reopen {
+                    // Its cookies are gone, and its addresses must not get into a file.
+                    Some(_) if private => platform::show_error(
+                        "Microsoft Edge WebView2, which displays the pages, stopped working.\n\n\
+                         The private window had to close.",
+                    ),
+                    Some(addresses) => restart(&addresses),
+                    None => {}
                 }
             }
             Err(error) => eprintln!("ferrium: {error}"),

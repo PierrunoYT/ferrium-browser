@@ -9,3 +9,9 @@ Exec=ferrium %U
 Icon=ferrium
 Categories=Network;WebBrowser;
 StartupWMClass=ferrium
+Actions=private-window;
+
+[Desktop Action private-window]
+Name=New Private Window
+Name[de]=Neues privates Fenster
+Exec=ferrium --private

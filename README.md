@@ -45,6 +45,8 @@ Ferrium is one of the open-source desktop apps from [Pierruno](https://pierruno.
   and those of websites are on the start page too.
 - **History.** Ferrium keeps the pages you visit, on your computer only, and suggests them while you type an
   address. You can search the history, remove single pages or clear it.
+- **Private windows.** When you close one, Ferrium forgets its pages, cookies and logins. Bookmarks, downloads
+  and changes to ad blocking stay. Websites and your network still see your visits.
 - **Ad blocking.** Ferrium blocks ads, trackers and known malicious sites with the filter lists and scripts of
   [uBlock Origin](https://github.com/gorhill/uBlock). The shield in the address bar allows them on a site, and
   the target next to it hides whatever you click. You can add your own rules and more lists.
@@ -110,6 +112,8 @@ To open pages at startup, pass their addresses:
 cargo run --release -- example.com https://www.rust-lang.org
 ```
 
+With `--private`, they open in a private window.
+
 ### Packages
 
 Each package is built on its own system and written to `target/installer`.
@@ -131,6 +135,7 @@ later ones.
 | Windows and Linux | macOS | Action |
 | --- | --- | --- |
 | Ctrl+T | ⌘T | New tab |
+| Ctrl+Shift+N | ⇧⌘N | New private window |
 | Ctrl+W, Ctrl+F4 | ⌘W | Close tab |
 | Ctrl+Shift+T | ⇧⌘T | Reopen closed tab |
 | Ctrl+Tab, Ctrl+Page Down | ⌃Tab | Next tab |
@@ -162,6 +167,9 @@ Uninstalling Ferrium keeps them. To erase them, close Ferrium and delete them.
 | Windows | `%LOCALAPPDATA%\Ferrium` |
 | macOS | `Application Support/dev.pierruno.ferrium`, `WebKit/dev.pierruno.ferrium`, `Caches/dev.pierruno.ferrium` and `HTTPStorages/dev.pierruno.ferrium.binarycookies` in `~/Library` |
 | Linux | `$XDG_DATA_HOME/ferrium`, or `~/.local/share/ferrium` if `XDG_DATA_HOME` is not set |
+
+What websites save in a private window does not go there. On Linux, it is in memory, in a folder in `/dev/shm`
+that Ferrium deletes when the window closes, or at the next start if the window could not close properly.
 
 Searches use DuckDuckGo, unless you choose another search engine. The start page contacts nobody until you search. On Windows, SmartScreen, a Microsoft service, checks
 sites and downloads for known threats. While ad blocking is on, Ferrium checks for new filter lists every day,

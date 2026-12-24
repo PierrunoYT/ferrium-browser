@@ -28,10 +28,10 @@ pub fn recognize(url: String) -> String {
     if is_start { START.to_owned() } else { url }
 }
 
-/// Shows the bookmarks on the start page, and makes it use the search engine. They are not in the page
-/// itself, whose address would then change with them. Does nothing on any other page, should the tab have
-/// moved on.
-pub fn script(bookmarks: &[Bookmark], engine: SearchEngine) -> String {
+/// Shows the bookmarks on the start page, makes it use the search engine and tells whether the window is
+/// private. They are not in the page itself, whose address would then change with them. Does nothing on any
+/// other page, should the tab have moved on.
+pub fn script(bookmarks: &[Bookmark], engine: SearchEngine, private: bool) -> String {
     let json = |text: &str| serde_json::to_string(text).expect("text is serializable");
     let (address, items) = (json(&ADDRESS), json(&items(bookmarks)));
     let (action, parameter) = engine.address();
@@ -41,7 +41,9 @@ pub fn script(bookmarks: &[Bookmark], engine: SearchEngine) -> String {
           document.getElementById('bookmarks').innerHTML = {items};
           document.getElementById('search').action = {action};
           document.getElementById('query').name = {parameter};
-        }}"
+          document.getElementById('private').hidden = {};
+        }}",
+        !private
     )
 }
 
