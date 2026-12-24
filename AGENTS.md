@@ -17,9 +17,11 @@ cargo clippy --all-targets
 
 Clippy must be free of warnings on every system, since each one compiles its own module.
 `.github/workflows/ci.yml` runs clippy and the tests on all three after each push. It also builds the
-packages, installs them and starts Ferrium. On Windows, a
-release build fails with "access denied" while `ferrium.exe` is running: ask the user to close it, never
-end the process yourself.
+packages, installs them and starts Ferrium. On macOS and Linux, `tests/app.py` then uses it with real clicks
+and key presses.
+
+On Windows, a release build fails with "access denied" while `ferrium.exe` is running: ask the user to close
+it, never end the process yourself.
 
 ## Source
 
@@ -39,7 +41,8 @@ end the process yourself.
 |`src/engine.rs`, `src/page.js`, `src/policy.js`, `src/watcher.js`, `src/picker.js`|What the ad blocker runs inside pages|
 |`assets/ublock/`|Scripts of uBlock Origin, converted for the `adblock` crate|
 | `build.rs` | Renders `assets/logo.svg` to the icon of each system |
-| `installer/` | Windows installer, macOS disk image and Debian package |
+|`tests/app.py`|Uses the running app on macOS and Linux|
+|`installer/`| Windows installer, macOS disk image and Debian package |
 
 The toolbar is its own webview. It sends a `Command` as JSON to Rust, and Rust answers by calling
 `window.render(state)`. Rust owns all state. Bookmarks, history and suggestions belong to the toolbar too, so
@@ -80,7 +83,8 @@ that websites cannot reach them. It is in front of the pages and becomes higher 
 ## Testing the app
 
 Unit tests do not cover the window. After changing tabs, popups, shortcuts, focus or fullscreen, run
-the app and try the change.
+the app and try the change. On macOS and Linux, `tests/app.py` covers the ad blocker and the history around
+it. Its first lines say what it needs. It clicks at fixed places, so update it when the toolbar changes.
 
 - Do not touch the user's profile: set `LOCALAPPDATA` on Windows or `XDG_DATA_HOME` on Linux to a
   temporary folder. On macOS, `cargo run` has its own profile, separate from the installed app.

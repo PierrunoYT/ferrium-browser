@@ -1,0 +1,421 @@
+# Copyright (C) 2026 PierrunoYT
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Additional permission under GPLv3 section 7: see LICENSE-EXCEPTION.md.
+
+"""Uses Ferrium like a person, with real clicks and key presses, on macOS and Linux.
+
+    python3 tests/app.py target/release/ferrium [name of a test ...]
+
+Pages come from a server in this script, and so do the filter rules. macOS needs `cliclick`, and
+`/etc/hosts` must send the hosts `a.test`, `b.test`, `ads.test`, `bad.test` and `shop.test` to 127.0.0.1.
+Linux needs `xdotool`, and `import` from ImageMagick for screenshots. Failed tests leave a screenshot in
+`target/app-test`.
+"""
+
+import os
+import plistlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlencode, urlparse
+
+MAC = sys.platform == "darwin"
+# WebKitGTK sends all hosts below `localhost` to this computer by itself.
+DOMAIN = "test" if MAC else "localhost"
+PORT = 8123
+SHOTS = Path("target/app-test")
+# The height of the title bar, which only counts as a part of the window on macOS, and of the toolbar.
+TITLE_BAR = 32 if MAC else 0
+TOOLBAR = 82
+
+RULES = f"""! Title: Test rules
+||ads.{DOMAIN}^
+||bad.{DOMAIN}^$document
+||shop.{DOMAIN}^$removeparam=utm
+##.plain
+a.{DOMAIN}##+js(set, probe, true)
+b.{DOMAIN}##+js(set, probe, true)
+"""
+# With all of these in place, Ferrium downloads nothing.
+LISTS = ["ublock-filters", "ublock-badware", "ublock-privacy", "ublock-quick-fixes", "ublock-unbreak",
+         "easylist", "easyprivacy", "urlhaus", "peter-lowe"]
+
+# The page shows its state in its title, which is also the title of the window.
+PAGE = """<!doctype html><meta charset="utf-8"><title>loading</title>
+<style>body {{ margin: 0 }} a, iframe, button {{ display: block; width: 100%; height: 300px; border: 0 }}</style>
+<script>const first = String(window.probe);</script>
+{content}<div class="plain">ad</div>
+<script>
+addEventListener("load", () => {{
+  const plain = getComputedStyle(document.querySelector(".plain")).display;
+  document.title = "{name} probe=" + first + " plain=" + plain + " ads=" + (window.loaded ?? 0);
+}});
+</script>"""
+
+requests = []
+
+
+def url(host, path, **query):
+    return f"http://{host}.{DOMAIN}:{PORT}/{path}" + (f"?{urlencode(query)}" if query else "")
+
+
+class Server(BaseHTTPRequestHandler):
+    def do_GET(self):
+        host = self.headers["Host"].split(".")[0]
+        address = urlparse(self.path)
+        query = {name: values[0] for name, values in parse_qs(address.query).items()}
+        requests.append((host, self.command, self.path, self.headers.get("Referer", "")))
+        name = address.path.strip("/")
+        if name == "redirect":
+            self.send_response(302)
+            self.send_header("Location", query["to"])
+            self.end_headers()
+            return
+        content = ""
+        if "link" in query:
+            target = f' target="{query["target"]}"' if "target" in query else ""
+            content += f'<a href="{query["link"].replace("&", "&amp;")}"{target}>link</a>'
+        if "frame" in query:
+            content += f'<iframe src="{query["frame"].replace("&", "&amp;")}"></iframe>'
+        if "form" in query:
+            content += (f'<form method="post" action="{query["form"].replace("&", "&amp;")}">'
+                        '<input type="hidden" name="field" value="kept"><button>send</button></form>')
+        for number in range(int(query.get("ads", 0))):
+            content += f'<script src="{url("ads", f"{number}.js")}"></script>'
+        kind = "text/html"
+        body = PAGE.format(name=name, content=content)
+        if name.endswith(".js"):
+            kind, body = "text/javascript", "window.loaded = (window.loaded ?? 0) + 1;"
+        body = body.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        self.do_GET()
+
+    def log_message(self, *_):
+        pass
+
+
+def seen(host, text=""):
+    return [request for request in requests if request[0] == host and text in request[2]]
+
+
+def output(*command):
+    return subprocess.run(command, capture_output=True, text=True).stdout.strip()
+
+
+def wait_for(what, check, seconds=15):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if result := check():
+            return result
+        time.sleep(0.1)
+    raise AssertionError(f"{what}; the title is {app.title()!r}")
+
+
+class App:
+    def __init__(self, binary):
+        self.binary = str(Path(binary).resolve())
+        self.process = None
+        self.home = Path(tempfile.mkdtemp(prefix="ferrium-app-test-"))
+        name = "ferrium"
+        info = Path(self.binary).parent.parent / "Info.plist"
+        if info.exists():
+            name = plistlib.loads(info.read_bytes())["CFBundleIdentifier"]
+        self.profile = self.home / (f"Library/Application Support/{name}" if MAC else "data/ferrium")
+
+    def script(self, text):
+        return output("osascript", "-e", 'tell application "System Events" to tell (first process whose '
+                      f"unix id is {self.process.pid})\n{text}\nend tell")
+
+    def window(self):
+        return output("xdotool", "search", "--onlyvisible", "--name", "Ferrium$").split("\n")[-1]
+
+    def start(self, *addresses):
+        env = {**os.environ}
+        # On macOS, this only moves the profile. WebKit keeps its data apart from the installed app itself.
+        env["HOME" if MAC else "XDG_DATA_HOME"] = str(self.home if MAC else self.home / "data")
+        self.process = subprocess.Popen([self.binary, *addresses], env=env)
+        wait_for("the window did not open", self.title, 90)
+        if MAC:
+            self.script("set frontmost to true")
+        else:
+            output("xdotool", "windowfocus", "--sync", self.window())
+
+    def start_anew(self):
+        self.stop()
+        shutil.rmtree(self.profile, ignore_errors=True)
+        (self.profile / "lists").mkdir(parents=True)
+        for name in LISTS:
+            text = RULES if name == LISTS[0] else "! Title: Empty\n"
+            (self.profile / "lists" / f"{name}.txt").write_text(text)
+        self.start(url("a", "home"))
+        compiled = self.profile / "lists.compiled"
+        wait_for("the rules were not compiled", lambda: compiled.exists() and "hiding" in compiled.read_text(), 60)
+        wait_title("home")
+
+    def stop(self):
+        if self.process and self.process.poll() is None:
+            # Ferrium also saves its tabs while it runs.
+            self.press("quit") if MAC else self.process.terminate()
+            try:
+                self.process.wait(10)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait()
+        self.process = None
+
+    def title(self):
+        if self.process is None or self.process.poll() is not None:
+            return ""
+        if MAC:
+            return self.script("get name of window 1")
+        window = self.window()
+        return output("xdotool", "getwindowname", window) if window else ""
+
+    def press(self, action):
+        if MAC:
+            key = {"address": 'keystroke "l"', "back": 'keystroke "["', "forward": 'keystroke "]"',
+                   "reload": 'keystroke "r"', "close tab": 'keystroke "w"', "quit": 'keystroke "q"'}[action]
+            self.script(f"{key} using command down")
+        else:
+            output("xdotool", "key", {"address": "ctrl+l", "back": "alt+Left", "forward": "alt+Right",
+                                      "reload": "F5", "close tab": "ctrl+w"}[action])
+
+    def go(self, address):
+        self.press("address")
+        time.sleep(0.5)
+        if MAC:
+            self.script(f'keystroke "{address}"\ndelay 0.3\nkey code 36')
+        else:
+            output("xdotool", "type", "--delay", "5", address)
+            output("xdotool", "key", "Return")
+
+    def bounds(self):
+        if MAC:
+            numbers = self.script("get {position, size} of window 1").split(",")
+        else:
+            lines = output("xdotool", "getwindowgeometry", "--shell", self.window()).split("\n")
+            values = dict(line.split("=") for line in lines)
+            numbers = [values[name] for name in ("X", "Y", "WIDTH", "HEIGHT")]
+        return [int(number) for number in numbers]
+
+    def click(self, x, y):
+        if MAC:
+            output("cliclick", f"m:{x},{y}", "w:300", f"c:{x},{y}")
+        else:
+            output("xdotool", "mousemove", str(x), str(y), "sleep", "0.3", "click", "1")
+
+    def click_page(self):
+        """Clicks what fills the top of the page."""
+        # The page may still have to paint.
+        time.sleep(0.5)
+        left, top, *_ = self.bounds()
+        self.click(left + 200, top + TITLE_BAR + TOOLBAR + 150)
+
+    def click_shield(self):
+        left, top, width, _ = self.bounds()
+        self.click(left + width - 91, top + TITLE_BAR + 61)
+
+    def shield(self):
+        """What screen readers say about the shield."""
+        return self.script("""
+            set found to entire contents of window 1
+            repeat with element in found
+              try
+                set said to description of element
+                if said starts with "Block ads on this site" then return said
+              end try
+            end repeat""")
+
+    def screenshot(self, name):
+        SHOTS.mkdir(parents=True, exist_ok=True)
+        file = str(SHOTS / f"{name}.png")
+        program = "screencapture" if MAC else "import"
+        if shutil.which(program):
+            output(program, *(["-x", file] if MAC else ["-window", "root", file]))
+
+
+def wait_title(text, seconds=15):
+    wait_for(f"the page {text!r} did not appear", lambda: app.title().startswith(text), seconds)
+
+
+def check(condition, message):
+    if not condition:
+        raise AssertionError(f"{message}; the title is {app.title()!r}; requests: {requests[-8:]}")
+
+
+def check_no(host, text=""):
+    # Something wrong may arrive late.
+    time.sleep(0.5)
+    check(not seen(host, text), f"the server got a request for {text or host!r}")
+
+
+def test_blocks_ads_and_counts_them():
+    app.go(url("a", "news", ads=3))
+    wait_title("news probe=true plain=none ads=0")
+    check_no("ads")
+    if MAC:
+        wait_for("the shield does not show 3", lambda: "3 blocked" in app.shield(), 30)
+    app.go(url("a", "calm"))
+    wait_title("calm")
+    if MAC:
+        wait_for("the shield still shows a number", lambda: app.shield() == "Block ads on this site", 30)
+
+
+def test_shows_a_notice_and_goes_past_it():
+    app.go(url("a", "one"))
+    wait_title("one")
+    app.go(url("bad", "x"))
+    wait_title("Page blocked")
+    if MAC:
+        wait_for("the shield does not show 1", lambda: "1 blocked" in app.shield(), 30)
+    app.press("back")
+    wait_title("one")
+    app.go(url("bad", "y"))
+    wait_title("Page blocked")
+    app.go(url("b", "two"))
+    wait_title("two")
+    app.press("back")
+    wait_title("one")
+    app.press("forward")
+    wait_title("two")
+    app.press("back")
+    wait_title("one")
+    check_no("bad")
+
+
+def test_shows_the_notice_for_links_and_redirects():
+    app.go(url("a", "start", link=url("bad", "x")))
+    wait_title("start")
+    app.click_page()
+    wait_title("Page blocked")
+    app.press("back")
+    wait_title("start")
+    # The server of the first address decides where this goes, so it is too late to keep it from answering.
+    app.go(url("b", "redirect", to=url("bad", "y")))
+    wait_title("Page blocked")
+    app.press("reload")
+    time.sleep(1)
+    wait_title("Page blocked")
+    app.press("back")
+    wait_title("start")
+
+
+def test_opens_a_blocked_page_with_the_shield():
+    app.go(url("bad", "trusted"))
+    wait_title("Page blocked")
+    app.click_shield()
+    wait_title("trusted probe=undefined plain=block")
+    app.click_shield()
+    wait_title("Page blocked")
+
+
+def test_cleans_a_typed_address():
+    app.go(url("a", "before"))
+    wait_title("before")
+    app.go(url("shop", "item", a=1, utm=2))
+    wait_title("item")
+    check(seen("shop", "/item?a=1"), "the rest of the address is missing")
+    check_no("shop", "utm")
+    app.press("back")
+    wait_title("before")
+    app.press("forward")
+    wait_title("item")
+
+
+def test_cleans_the_address_of_a_link():
+    app.go(url("a", "links", link=url("shop", "deal", utm=1, a=2)))
+    wait_title("links")
+    app.click_page()
+    wait_title("deal")
+    check_no("shop", "utm")
+    check(f"a.{DOMAIN}" in seen("shop", "/deal")[0][3], "the site did not learn where the visit comes from")
+    app.press("back")
+    wait_title("links")
+
+
+def test_cleans_the_address_of_a_new_tab():
+    app.go(url("a", "opener", link=url("shop", "offer", utm=1), target="_blank"))
+    wait_title("opener")
+    app.click_page()
+    wait_title("offer")
+    check_no("shop", "utm")
+    app.press("close tab")
+    wait_title("opener")
+
+
+def test_leaves_frames_and_forms_alone():
+    inner = url("b", "inner", link=url("shop", "framed", utm=1))
+    app.go(url("a", "outer", frame=inner))
+    wait_title("outer")
+    app.click_page()
+    wait_for("the link in the frame did not open", lambda: seen("shop", "/framed"))
+    time.sleep(1)
+    check(app.title().startswith("outer"), "the link in the frame replaced the page")
+    app.go(url("a", "form", form=url("shop", "sent", utm=1)))
+    wait_title("form")
+    app.click_page()
+    wait_title("sent")
+    check(seen("shop", "/sent")[0][1] == "POST", "the form was not sent")
+
+
+def test_runs_scripts_on_the_page_of_a_link():
+    app.go(url("a", "from", link=url("b", "to")))
+    wait_title("from probe=true")
+    app.click_page()
+    wait_title("to probe=true plain=none")
+    app.press("back")
+    wait_title("from")
+
+
+def test_keeps_the_notice_after_a_restart():
+    app.go(url("bad", "x"))
+    wait_title("Page blocked")
+    app.stop()
+    app.start()
+    wait_title("Page blocked", 60)
+    check_no("bad")
+
+
+def main():
+    names = sys.argv[2:]
+    tests = {name[5:]: test for name, test in globals().items() if name.startswith("test_")}
+    failed = []
+    server = ThreadingHTTPServer(("127.0.0.1", PORT), Server)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        app.start_anew()
+        for name in names or tests:
+            requests.clear()
+            start = time.monotonic()
+            try:
+                tests[name]()
+                print(f"ok      {name} ({time.monotonic() - start:.0f} s)", flush=True)
+            except AssertionError as error:
+                failed.append(name)
+                print(f"FAILED  {name}: {error}", flush=True)
+                app.screenshot(name)
+                app.start_anew()
+    finally:
+        app.stop()
+        shutil.rmtree(app.home, ignore_errors=True)
+    print(f"{len(names or tests) - len(failed)} passed, {len(failed)} failed")
+    sys.exit(bool(failed))
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    app = App(sys.argv[1])
+    main()

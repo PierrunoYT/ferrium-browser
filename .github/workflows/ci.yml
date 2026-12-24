@@ -180,6 +180,42 @@ jobs:
           path: target/installer/${{ matrix.file }}
           if-no-files-found: error
 
+  app:
+    name: ${{ matrix.system }} app
+    needs: package
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: macOS, runner: macos-latest, file: Ferrium.dmg }
+          - { system: Linux, runner: ubuntu-latest, file: ferrium.deb }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ matrix.file }}
+      - name: Use the app
+        if: runner.os == 'macOS'
+        run: |
+          brew install cliclick
+          echo '127.0.0.1 a.test b.test ads.test bad.test shop.test' | sudo tee -a /etc/hosts
+          hdiutil attach -nobrowse -mountpoint "$RUNNER_TEMP/image" Ferrium.dmg
+          cp -R "$RUNNER_TEMP/image/Ferrium.app" /Applications
+          python3 -u tests/app.py /Applications/Ferrium.app/Contents/MacOS/ferrium
+      - name: Use the app
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xdotool imagemagick ./ferrium.deb
+          xvfb-run -a -s '-screen 0 1280x800x24' python3 -u tests/app.py /usr/bin/ferrium
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: screenshots-${{ matrix.system }}
+          path: target/app-test
+
   # Ubuntu 24.04 blocks the sandbox of programs without an AppArmor profile.
   linux-sandbox:
     name: Linux package on Ubuntu 24.04
