@@ -5,7 +5,7 @@ Ferrium is licensed under the GNU General Public License, version 3 or later
 its own licenses. Where a component offers a choice of licenses, it is listed
 under the one Ferrium uses.
 
-The list covers Ferrium 0.1.0 for Windows, macOS and Linux together. Each of
+The list covers Ferrium 0.2.0 for Windows, macOS and Linux together. Each of
 them contains only a part of it. Tools that are only used to build Ferrium, and
 are not part of the program, are not listed.
 

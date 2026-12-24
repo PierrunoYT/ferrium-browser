@@ -4,7 +4,7 @@ Notable changes to Ferrium are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-24
 
 ### Added
 
@@ -34,7 +34,6 @@ Notable changes to Ferrium are listed here. The format follows
 
 ### Fixed
 
-- On Linux, the ad blocker also runs its scripts on a page of another site that you open with a link.
 - On Linux, websites run in a sandbox that keeps them away from your files. Before, a website that took over
   the browser through a security hole could read everything you can. Ferrium does not start where the system
   forbids the sandbox; the README explains how to allow it.
@@ -87,4 +86,5 @@ First version, for Windows, macOS and Linux.
 - For Debian, Ubuntu and systems based on them, a `.deb` package.
 - A logo and app icon.
 
+[0.2.0]: https://github.com/PierrunoYT/ferrium-browser/releases/tag/v0.2.0
 [0.1.0]: https://github.com/PierrunoYT/ferrium-browser/releases/tag/v0.1.0
