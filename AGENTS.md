@@ -83,8 +83,8 @@ that websites cannot reach them. It is in front of the pages and becomes higher 
 ## Testing the app
 
 Unit tests do not cover the window. After changing tabs, popups, shortcuts, focus or fullscreen, run
-the app and try the change. On macOS and Linux, `tests/app.py` covers the ad blocker and the history around
-it. Its first lines say what it needs. It clicks at fixed places, so update it when the toolbar changes.
+the app and try the change. On macOS and Linux, `tests/app.py` covers the ad blocker, the history around it
+and moving tabs. Its first lines say what it needs. It clicks at fixed places, so update it when the toolbar changes.
 
 - Do not touch the user's profile: set `LOCALAPPDATA` on Windows or `XDG_DATA_HOME` on Linux to a
   temporary folder. On macOS, `cargo run` has its own profile, separate from the installed app.

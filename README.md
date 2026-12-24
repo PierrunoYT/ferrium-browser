@@ -34,8 +34,8 @@ Ferrium is one of the open-source desktop apps from [Pierruno](https://pierruno.
 
 ## Features
 
-- **Tabs.** Open, close and switch tabs with the mouse or the keyboard. Ferrium reopens your tabs when it
-  starts, and brings back a tab you closed.
+- **Tabs.** Open, close, move and switch tabs with the mouse or the keyboard. Ferrium reopens your tabs when
+  it starts, and brings back a tab you closed.
 - **One box for addresses and searches.** Type an address to open it, or anything else to search
   DuckDuckGo. Local servers such as `localhost:3000` and files such as `C:\page.html` or
   `/home/me/page.html` work too.
@@ -133,6 +133,7 @@ later ones.
 | Ctrl+Shift+T | ⇧⌘T | Reopen closed tab |
 | Ctrl+Tab, Ctrl+Page Down | ⌃Tab | Next tab |
 | Ctrl+Shift+Tab, Ctrl+Page Up | ⌃⇧Tab | Previous tab |
+| Ctrl+Shift+Page Up, Ctrl+Shift+Page Down | ⌃⇧Page Up, ⌃⇧Page Down | Move the tab to the left, to the right |
 | Ctrl+1 to Ctrl+8 | ⌘1 to ⌘8 | Go to that tab |
 | Ctrl+9 | ⌘9 | Go to the last tab |
 | Ctrl+L, Alt+D, F6 | ⌘L | Go to the address bar |

@@ -69,6 +69,15 @@ enum Command {
     SelectLastTab,
     NextTab,
     PreviousTab,
+    /// Moves a tab to another place, counted from zero.
+    MoveTab {
+        id: TabId,
+        index: usize,
+    },
+    /// Moves the active tab by one place.
+    MoveActiveTab {
+        backwards: bool,
+    },
     CloseTab(TabId),
     CloseActiveTab,
     ReopenTab,
@@ -668,6 +677,19 @@ impl App {
         self.render()
     }
 
+    /// Moves a tab to another place, or to the end if there is no such place.
+    fn move_tab(&mut self, from: usize, to: usize) -> wry::Result<()> {
+        let to = to.min(self.tabs.len() - 1);
+        if from == to {
+            return Ok(());
+        }
+        let active = self.tabs[self.active].id;
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active = self.position(active).expect("the active tab is still there");
+        self.render()
+    }
+
     /// Closes a tab for the user, who may want it back. Returns `false` once none are left.
     fn close_for_user(&mut self, index: usize) -> wry::Result<bool> {
         if let Some(tab) = self.tabs[index].save() {
@@ -1143,6 +1165,15 @@ impl App {
             Command::SelectLastTab => self.select(count - 1)?,
             Command::NextTab => self.select((self.active + 1) % count)?,
             Command::PreviousTab => self.select((self.active + count - 1) % count)?,
+            Command::MoveTab { id, index } => {
+                if let Some(from) = self.position(id) {
+                    self.move_tab(from, index)?;
+                }
+            }
+            Command::MoveActiveTab { backwards } => {
+                let to = if backwards { self.active.saturating_sub(1) } else { self.active + 1 };
+                self.move_tab(self.active, to)?;
+            }
             Command::CloseTab(id) => {
                 if let Some(index) = self.position(id) {
                     return self.close_for_user(index);

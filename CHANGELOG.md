@@ -4,6 +4,13 @@ Notable changes to Ferrium are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Tabs can be moved: drag them, or press Ctrl+Shift+Page Up and Ctrl+Shift+Page Down (⌃⇧Page Up and
+  ⌃⇧Page Down on macOS).
+
 ## [0.2.0] - 2026-12-24
 
 ### Added

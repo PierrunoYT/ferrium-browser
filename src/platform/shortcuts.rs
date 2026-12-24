@@ -38,6 +38,8 @@ pub fn shortcut(key: Key, modifiers: Modifiers) -> Option<Command> {
         (false, false, false, Function(6)) => Command::FocusAddress,
         (true, false, false, Tab | PageDown) => Command::NextTab,
         (true, true, false, Tab) | (true, false, false, PageUp) => Command::PreviousTab,
+        (true, true, false, PageUp) => Command::MoveActiveTab { backwards: true },
+        (true, true, false, PageDown) => Command::MoveActiveTab { backwards: false },
         (true, false, false, Char(digit @ '1'..='8')) => {
             Command::SelectTabAt(digit as usize - '1' as usize)
         }
@@ -80,6 +82,14 @@ mod tests {
         assert_eq!(shortcut(Key::Left, CTRL), None);
         assert_eq!(shortcut(Key::Char('c'), CTRL), None);
         assert_eq!(shortcut(Key::Char('t'), Modifiers::default()), None);
+    }
+
+    #[test]
+    fn shift_moves_the_tab_instead_of_switching() {
+        let shift = Modifiers { shift: true, ..CTRL };
+        assert_eq!(shortcut(Key::PageUp, CTRL), Some(Command::PreviousTab));
+        assert_eq!(shortcut(Key::PageUp, shift), Some(Command::MoveActiveTab { backwards: true }));
+        assert_eq!(shortcut(Key::PageDown, shift), Some(Command::MoveActiveTab { backwards: false }));
     }
 
     #[test]

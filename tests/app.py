@@ -186,11 +186,16 @@ class App:
     def press(self, action):
         if MAC:
             key = {"address": 'keystroke "l"', "back": 'keystroke "["', "forward": 'keystroke "]"',
-                   "reload": 'keystroke "r"', "close tab": 'keystroke "w"', "quit": 'keystroke "q"'}[action]
-            self.script(f"{key} using command down")
+                   "reload": 'keystroke "r"', "close tab": 'keystroke "w"', "quit": 'keystroke "q"',
+                   "new tab": 'keystroke "t"', "first tab": 'keystroke "1"', "second tab": 'keystroke "2"',
+                   "last tab": 'keystroke "9"', "move left": "key code 116", "move right": "key code 121"}[action]
+            held = "{control down, shift down}" if action.startswith("move") else "command down"
+            self.script(f"{key} using {held}")
         else:
             output("xdotool", "key", {"address": "ctrl+l", "back": "alt+Left", "forward": "alt+Right",
-                                      "reload": "F5", "close tab": "ctrl+w"}[action])
+                                      "reload": "F5", "close tab": "ctrl+w", "new tab": "ctrl+t",
+                                      "first tab": "ctrl+1", "second tab": "ctrl+2", "last tab": "ctrl+9",
+                                      "move left": "ctrl+shift+Prior", "move right": "ctrl+shift+Next"}[action])
 
     def go(self, address):
         self.press("address")
@@ -215,6 +220,21 @@ class App:
             output("cliclick", f"m:{x},{y}", "w:300", f"c:{x},{y}")
         else:
             output("xdotool", "mousemove", str(x), str(y), "sleep", "0.3", "click", "1")
+
+    def drag_tab(self, start, end):
+        """Drags the tab at one place, counted from zero, to another one."""
+        left, top, *_ = self.bounds()
+        # Tabs are 220 wide as long as there is room.
+        from_x, to_x = (left + 6 + 220 * place + 80 for place in (start, end))
+        y = top + TITLE_BAR + 22
+        steps = [from_x + (to_x - from_x) * step // 10 for step in range(1, 11)]
+        if MAC:
+            moves = [part for x in steps for part in (f"dm:{x},{y}", "w:30")]
+            output("cliclick", f"m:{from_x},{y}", "w:300", f"dd:{from_x},{y}", "w:100", *moves, f"du:{to_x},{y}")
+        else:
+            moves = [part for x in steps for part in ("mousemove", str(x), str(y), "sleep", "0.03")]
+            output("xdotool", "mousemove", str(from_x), str(y), "sleep", "0.3", "mousedown", "1", "sleep", "0.1",
+                   *moves, "mouseup", "1")
 
     def click_page(self):
         """Clicks what fills the top of the page."""
@@ -377,6 +397,44 @@ def test_runs_scripts_on_the_page_of_a_link():
     wait_title("to probe=true plain=none")
     app.press("back")
     wait_title("from")
+
+
+def open_tabs(*names):
+    """Opens pages with these names in the only tabs."""
+    app.start_anew()
+    app.go(url("a", names[0]))
+    wait_title(names[0])
+    for name in names[1:]:
+        app.press("new tab")
+        wait_title("New tab")
+        app.go(url("a", name))
+        wait_title(name)
+
+
+def check_tabs(*names):
+    for key, name in zip(("first tab", "second tab", "last tab"), names, strict=True):
+        app.press(key)
+        wait_title(name)
+
+
+def test_moves_tabs():
+    open_tabs("red", "green", "blue")
+    app.press("move left")
+    time.sleep(0.5)
+    check(app.title().startswith("blue"), "moving a tab switched to another one")
+    check_tabs("red", "blue", "green")
+    # There is no place after the last one.
+    app.press("move right")
+    app.drag_tab(0, 2)
+    wait_title("red")
+    check_tabs("blue", "green", "red")
+    app.drag_tab(1, 0)
+    wait_title("green")
+    check_tabs("green", "blue", "red")
+    app.stop()
+    app.start()
+    wait_title("red")
+    check_tabs("green", "blue", "red")
 
 
 def test_keeps_the_notice_after_a_restart():

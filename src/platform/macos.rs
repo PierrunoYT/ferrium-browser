@@ -293,6 +293,18 @@ fn menu(commands: &mut Vec<(MenuId, Command)>) -> muda::Result<Menu> {
                 Code::Tab,
                 Command::PreviousTab,
             ),
+            &item(
+                "Move Tab Right",
+                Modifiers::CONTROL | Modifiers::SHIFT,
+                Code::PageDown,
+                Command::MoveActiveTab { backwards: false },
+            ),
+            &item(
+                "Move Tab Left",
+                Modifiers::CONTROL | Modifiers::SHIFT,
+                Code::PageUp,
+                Command::MoveActiveTab { backwards: true },
+            ),
             &separator(),
         ],
     )?;

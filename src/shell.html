@@ -52,6 +52,7 @@
   }
   .tab:hover { background: var(--hover); }
   .tab[aria-selected=true] { background: var(--bar); color: var(--text); }
+  .tab.dragged { box-shadow: inset 0 2px var(--accent); }
   .tab span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .tab button { width: 22px; height: 22px; }
   .tab button svg { width: 12px; height: 12px; }
@@ -214,6 +215,8 @@
     adBlocking: "None yet. The shield in the address bar allows ads on the site you are on.",
   };
   let state;
+  // The place of the active tab.
+  let shownPlace;
 
   const shownUrl = () => state.url === "about:blank" ? "" : state.url;
   const showUrl = () => { address.value = shownUrl(); };
@@ -233,6 +236,11 @@
       if (event.button === 1) event.preventDefault();
     };
     tab.onmouseup = event => { if (event.button === 1) send("closeTab", id); };
+    tab.onpointerdown = event => {
+      if (event.button === 0 && !close.contains(event.target)) {
+        drag = { id, x: event.clientX, index: [...$("tabs").children].indexOf(tab), moving: false };
+      }
+    };
     // Screen readers and the keyboard click without pressing the mouse button first.
     tab.onclick = event => {
       if (!close.contains(event.target) && id !== state.active) send("selectTab", id);
@@ -242,6 +250,33 @@
     tabs.set(id, tab);
     return tab;
   }
+
+  // The tab under the pressed mouse button, and the place it was sent to last.
+  let drag = null;
+  $("tabs").onpointermove = event => {
+    if (!drag) return;
+    if (!(event.buttons & 1)) return endDrag();
+    if (!drag.moving) {
+      // A hand that shakes while clicking moves nothing.
+      if (Math.abs(event.clientX - drag.x) < 8) return;
+      drag.moving = true;
+      // Follows the mouse outside of the tabs, too. Before this, it would keep clicks from the close button.
+      $("tabs").setPointerCapture(event.pointerId);
+      tabs.get(drag.id)?.classList.add("dragged");
+    }
+    const all = [...$("tabs").children];
+    const under = all.findIndex(tab => event.clientX < tab.getBoundingClientRect().right);
+    const index = under < 0 ? all.length - 1 : under;
+    if (index !== drag.index) {
+      drag.index = index;
+      send("moveTab", { id: drag.id, index });
+    }
+  };
+  function endDrag() {
+    tabs.get(drag?.id)?.classList.remove("dragged");
+    drag = null;
+  }
+  $("tabs").onpointerup = $("tabs").onpointercancel = endDrag;
 
   window.render = next => {
     const switched = state?.active !== next.active;
@@ -268,10 +303,10 @@
       tab.tabIndex = id === next.active ? 0 : -1;
       tab.classList.toggle("loading", loading);
     }
-    if (switched) {
-      tabs.get(next.active).scrollIntoView({ inline: "nearest" });
-      $("find").hidden = true;
-    }
+    const place = next.tabs.findIndex(tab => tab.id === next.active);
+    if (switched || place !== shownPlace) tabs.get(next.active).scrollIntoView({ inline: "nearest" });
+    shownPlace = place;
+    if (switched) $("find").hidden = true;
 
     const loading = next.tabs.find(tab => tab.id === next.active).loading;
     const reload = $("reload");
