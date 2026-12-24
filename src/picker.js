@@ -30,6 +30,7 @@ name => {
     return parent.appendChild(element);
   };
   addStyles(root, `
+    #cover { position: fixed; inset: 0; pointer-events: auto; cursor: crosshair; }
     .mark { position: fixed; background: #e8794a55; outline: 2px solid #b7410e; }
     #bar {
       position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; gap: 8px;
@@ -46,6 +47,8 @@ name => {
     button:focus-visible { outline: 2px solid #e8794a; }
     #hide { background: #b7410e; }
   `);
+  // Keeps the mouse from frames, whose events would not arrive here.
+  add(root, "div", "cover");
   add(root, "div", "marks");
   const bar = add(root, "div", "bar");
   bar.setAttribute("role", "dialog");
@@ -74,12 +77,12 @@ name => {
     return `${describe(parent)} > ${tag}${place}`;
   };
 
-  // The chosen element, and those inside it that were chosen before.
-  let chosen = null, inner = [], hovered = null;
+  // The chosen element, and those inside it that were chosen before. The page may remove it, so its selector
+  // is from when it was chosen.
+  let chosen = null, chosenSelector = "", inner = [], hovered = null;
   const isWhole = element => !element || element === document.body || element === document.documentElement;
   const show = () => {
-    const element = chosen ?? hovered;
-    const selector = element ? describe(element) : "";
+    const selector = chosen ? chosenSelector : hovered ? describe(hovered) : "";
     const matches = selector ? [...document.querySelectorAll(selector)] : [];
     $("marks").replaceChildren(...matches.slice(0, 200).map(match => {
       const { left, top, width, height } = match.getBoundingClientRect();
@@ -96,8 +99,13 @@ name => {
     $("narrower").disabled = !inner.length;
     if (focused?.disabled) $("hide").focus();
   };
+  const choose = element => {
+    chosen = element;
+    chosenSelector = describe(element);
+    show();
+  };
 
-  const state = { result: null, close: () => finish(null) };
+  const state = { result: null, close: () => { if (!state.result) finish(null); } };
   const options = { capture: true };
   const finish = selector => {
     for (const [type, listener] of Object.entries(listeners)) removeEventListener(type, listener, options);
@@ -105,22 +113,30 @@ name => {
     state.result = { selector };
   };
   const stop = event => { event.preventDefault(); event.stopImmediatePropagation(); };
-  const isOwn = event => event.composedPath()[0] === host || event.target === host;
+  const isOnBar = ({ type, target, detail, clientX, clientY }) => target === host
+    // The keyboard clicks the buttons, too.
+    && (type === "click" && !detail || bar.contains(root.elementFromPoint(clientX, clientY)));
+  const elementAt = ({ target, clientX, clientY }) => {
+    // Open dialogs are in front of the cover.
+    const element = target === host
+      ? document.elementsFromPoint(clientX, clientY).find(element => element !== host) : target;
+    return element?.nodeType === 1 && !isWhole(element) ? element : null;
+  };
   // `isTrusted` tells the user from the page.
-  const block = event => { if (event.isTrusted && !isOwn(event)) stop(event); };
+  const block = event => { if (event.isTrusted && !isOnBar(event)) stop(event); };
   const listeners = {
     mousemove(event) {
-      if (chosen || isOwn(event)) return;
-      const element = event.target.nodeType === 1 && !isWhole(event.target) ? event.target : null;
+      if (chosen || isOnBar(event)) return;
+      const element = elementAt(event);
       if (element !== hovered) { hovered = element; show(); }
     },
     click(event) {
-      if (!event.isTrusted || isOwn(event)) return;
+      if (!event.isTrusted || isOnBar(event)) return;
       stop(event);
-      if (event.target.nodeType !== 1 || isWhole(event.target)) return;
-      chosen = event.target;
+      const element = elementAt(event);
+      if (!element) return;
       inner = [];
-      show();
+      choose(element);
       $("hide").focus();
     },
     keydown(event) {
@@ -135,14 +151,18 @@ name => {
   for (const [type, listener] of Object.entries(listeners)) addEventListener(type, listener, options);
 
   const onClick = (id, action) => $(id).addEventListener("click", event => { if (event.isTrusted) action(); });
-  onClick("wider", () => { inner.push(chosen); chosen = chosen.parentElement; show(); });
-  onClick("narrower", () => { chosen = inner.pop(); show(); });
+  onClick("wider", () => {
+    const parent = chosen.parentElement;
+    if (isWhole(parent)) return show();
+    inner.push(chosen);
+    choose(parent);
+  });
+  onClick("narrower", () => choose(inner.pop()));
   onClick("cancel", () => finish(null));
   onClick("hide", () => {
-    const selector = describe(chosen);
     // The rule applies from the next page on.
-    addStyles(document, `${selector} { display: none !important; }`);
-    finish(selector);
+    addStyles(document, `${chosenSelector} { display: none !important; }`);
+    finish(chosenSelector);
   });
   document.documentElement.append(host);
   Object.defineProperty(window, name, { value: state, configurable: true });

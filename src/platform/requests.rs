@@ -22,7 +22,8 @@ use tao::event_loop::EventLoopProxy;
 use webview2_com::{
     AddScriptToExecuteOnDocumentCreatedCompletedHandler, CallDevToolsProtocolMethodCompletedHandler,
     ContentLoadingEventHandler, DOMContentLoadedEventHandler, Microsoft::Web::WebView2::Win32::*,
-    NavigationStartingEventHandler, WebResourceRequestedEventHandler, take_pwstr,
+    NavigationCompletedEventHandler, NavigationStartingEventHandler, WebResourceRequestedEventHandler,
+    take_pwstr,
 };
 use windows::{
     Win32::{System::Threading::CREATE_NO_WINDOW, UI::Shell::SHCreateMemStream},
@@ -78,6 +79,8 @@ struct Counter {
     count: Cell<u32>,
     /// Whether the toolbar shows an older number and knows about it.
     reported: Cell<bool>,
+    /// Whether the next page is the notice in place of a blocked one.
+    notice: Cell<bool>,
 }
 
 /// The number of blocked requests, for the toolbar to show.
@@ -106,7 +109,7 @@ impl TabBlocker {
         url: &str,
         next: impl FnOnce() -> windows::core::Result<()> + 'static,
     ) -> windows::core::Result<()> {
-        remove_scripts(webview, &self.scripts, &[]);
+        remove_scripts(webview, &self.scripts, |_| true);
         self.prepare(webview, url, next)
     }
 }
@@ -135,8 +138,8 @@ pub fn attach(
 ) -> windows::core::Result<TabBlocker> {
     let mut token = 0;
     unsafe {
-        // The address that the tab is about to show. Until it answers, the previous page stays, and it does
-        // so for good if the answer is a download.
+        // The address that the tab is about to show, and the ID of the navigation. Until it answers, the
+        // previous page stays, and it does so for good if the user stops this or the answer is a download.
         let next_page = Rc::new(RefCell::new(None));
         let starting = next_page.clone();
         let tab =
@@ -148,9 +151,11 @@ pub fn attach(
                 let mut url = PWSTR::null();
                 args.Uri(&mut url)?;
                 let url = without_fragment(take_pwstr(url));
-                *starting.borrow_mut() = Some(url.clone());
+                let mut navigation = 0;
+                args.NavigationId(&mut navigation)?;
+                *starting.borrow_mut() = Some((navigation, url.clone()));
                 if !scripting.is_active_on(&url) {
-                    remove_scripts(&webview, &scripts, &[]);
+                    remove_scripts(&webview, &scripts, |_| true);
                 }
                 add_scripts(&webview, &scripting, &scripts, &url, &url, || Ok(()))
             })),
@@ -161,10 +166,25 @@ pub fn attach(
             &ContentLoadingEventHandler::create(Box::new(move |webview, _| {
                 let Some(webview) = webview else { return Ok(()) };
                 *loaded.borrow_mut() = None;
-                counter.count.set(0);
+                counter.count.set(counter.notice.take().into());
                 let url = source(&webview)?;
-                let keep = [engine::policy_key(&url), engine::site_key(&url).unwrap_or_default()];
-                remove_scripts(&webview, &scripts, &keep);
+                let own = Some(engine::policy_key(&url, &url));
+                let keep = [own, engine::site_policy_key(&url), engine::site_key(&url)];
+                remove_scripts(&webview, &scripts, |key| !keep.iter().flatten().any(|keep| keep == key));
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        let (ended, counter) = (next_page.clone(), tab.counter.clone());
+        webview.add_NavigationCompleted(
+            &NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut navigation = 0;
+                args.NavigationId(&mut navigation)?;
+                // Another one may have started in the meantime.
+                if ended.borrow_mut().take_if(|(next, _)| *next == navigation).is_some() {
+                    counter.notice.set(false);
+                }
                 Ok(())
             })),
             &mut token,
@@ -208,7 +228,7 @@ pub fn attach(
                 request.Method(&mut method)?;
                 let method = take_pwstr(method);
                 let is_page = context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT
-                    && next_page.borrow().as_ref() == Some(&url);
+                    && next_page.borrow().as_ref().is_some_and(|(_, next)| *next == url);
                 let verdict = if is_page {
                     judge(&requests, &url, &url, "document", &method)
                 } else {
@@ -223,6 +243,7 @@ pub fn attach(
                 let response = match verdict {
                     Verdict::Allow => return Ok(()),
                     Verdict::Block if is_page => {
+                        counter.notice.set(true);
                         let stream = SHCreateMemStream(Some(BLOCKED_PAGE.as_bytes()));
                         let headers = w!("Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store");
                         environment.CreateWebResourceResponse(stream.as_ref(), 403, w!("Blocked"), headers)?
@@ -282,11 +303,11 @@ struct Script {
     id: Option<String>,
 }
 
-/// Removes the scripts with all other keys.
-fn remove_scripts(webview: &ICoreWebView2, scripts: &RefCell<Scripts>, keep: &[String]) {
+/// Removes the scripts with these keys.
+fn remove_scripts(webview: &ICoreWebView2, scripts: &RefCell<Scripts>, is_old: impl Fn(&str) -> bool) {
     let removed: Vec<Script> = {
         let mut scripts = scripts.borrow_mut();
-        scripts.by_key.extract_if(|key, _| !keep.contains(key)).map(|(_, script)| script).collect()
+        scripts.by_key.extract_if(|key, _| is_old(key)).map(|(_, script)| script).collect()
     };
     removed.into_iter().filter_map(|script| script.id).for_each(|id| remove_script(webview, id));
 }
@@ -307,23 +328,27 @@ fn add_scripts(
     url: &str,
     next: impl FnOnce() -> windows::core::Result<()> + 'static,
 ) -> windows::core::Result<()> {
-    let (policy, site) = {
+    let mut new = {
         let filter = blocker.filter.borrow();
         let Some(engine) = filter.as_ref().filter(|_| blocker.is_active_on(page)) else { return next() };
-        let is_new = |key: &String| !scripts.borrow().by_key.contains_key(key);
-        let policy = engine::policy_script(engine, page, url).filter(|script| is_new(&script.key));
-        let site = engine::site_key(url).filter(is_new).and_then(|_| engine::site_script(engine, page, url));
-        (policy, site)
-    };
-    match (policy, site) {
-        (None, None) => next(),
-        (Some(script), None) | (None, Some(script)) => add_script(webview, scripts, script, next),
-        // WebView2 confirms them in this order.
-        (Some(policy), Some(site)) => {
-            add_script(webview, scripts, policy, || Ok(()))?;
-            add_script(webview, scripts, site, next)
+        let mut new = engine::policy_scripts(engine, page, url);
+        if let Some(policies) = engine::site_policy_key(url).filter(|_| page == url)
+            && !new.iter().any(|script| script.key == policies)
+        {
+            // The lists make an exception for this page.
+            remove_scripts(webview, scripts, |key| key == policies);
         }
+        let is_new = |key: &String| !scripts.borrow().by_key.contains_key(key);
+        new.retain(|script| is_new(&script.key));
+        new.extend(engine::site_key(url).filter(is_new).and_then(|_| engine::site_script(engine, url)));
+        new
+    };
+    let Some(last) = new.pop() else { return next() };
+    for script in new {
+        add_script(webview, scripts, script, || Ok(()))?;
     }
+    // WebView2 confirms them in this order.
+    add_script(webview, scripts, last, next)
 }
 
 fn add_script(

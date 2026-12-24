@@ -171,6 +171,8 @@ struct Picker {
     next: Instant,
     sender: Sender<String>,
     answers: Receiver<String>,
+    /// Whether it had to close. The user may have chosen an element just before that.
+    closing: bool,
 }
 
 #[derive(Serialize)]
@@ -719,7 +721,7 @@ impl App {
     }
 
     fn toggle_picker(&mut self) -> wry::Result<()> {
-        if self.picker.is_some() {
+        if self.picker.as_ref().is_some_and(|picker| !picker.closing) {
             return self.close_picker();
         }
         let tab = &self.tabs[self.active];
@@ -731,12 +733,15 @@ impl App {
         tab.webview().evaluate_script(&format!("({PICKER})({name:?})"))?;
         let (sender, answers) = mpsc::channel();
         let (id, url) = (tab.id, tab.url.clone());
-        self.picker = Some(Picker { tab: id, url, name, next: Instant::now(), sender, answers });
+        let next = Instant::now();
+        self.picker = Some(Picker { tab: id, url, name, next, sender, answers, closing: false });
         self.focus_page()
     }
 
+    /// Closes the element picker, which `update_picker` still asks for its result.
     fn close_picker(&mut self) -> wry::Result<()> {
-        let Some(picker) = self.picker.take() else { return Ok(()) };
+        let Some(picker) = &mut self.picker else { return Ok(()) };
+        picker.closing = true;
         let tab = self.tabs.iter().find(|tab| tab.id == picker.tab);
         match tab.and_then(|tab| tab.page.as_ref()) {
             Some(page) => page.webview.evaluate_script(&format!("window.{}?.close()", picker.name)),
@@ -746,12 +751,16 @@ impl App {
 
     /// Asks the element picker for its result. Returns when to call this again.
     fn update_picker(&mut self) -> wry::Result<Option<Instant>> {
-        let Some(picker) = &mut self.picker else { return Ok(None) };
-        let tab = &self.tabs[self.active];
-        if tab.id != picker.tab || self.panel.is_some() {
+        let left = |picker: &Picker| self.tabs[self.active].id != picker.tab || self.panel.is_some();
+        if self.picker.as_ref().is_some_and(|picker| !picker.closing && left(picker)) {
             self.close_picker()?;
-            return Ok(None);
         }
+        let Some(picker) = &mut self.picker else { return Ok(None) };
+        let tab = self.tabs.iter().find(|tab| tab.id == picker.tab);
+        let Some(page) = tab.and_then(|tab| tab.page.as_ref()) else {
+            self.picker = None;
+            return Ok(None);
+        };
         let answer = picker.answers.try_iter().find_map(|answer| {
             serde_json::from_str::<Option<Picked>>(&answer).ok().flatten()
         });
@@ -766,6 +775,9 @@ impl App {
                     "Could not save the rule"
                 }
             };
+            if self.panel == Some(Panel::AdBlocking) {
+                self.show_blocker_settings()?;
+            }
             self.notify(message)?;
             return Ok(None);
         }
@@ -776,7 +788,7 @@ impl App {
             let sender = picker.sender.clone();
             // The variable is gone after the page has loaded another one.
             let script = format!("window.{name} ? window.{name}.result : {{ selector: null }}");
-            tab.webview().evaluate_script_with_callback(&script, move |answer| {
+            page.webview.evaluate_script_with_callback(&script, move |answer| {
                 let _ = sender.send(answer);
             })?;
         }

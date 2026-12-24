@@ -40,8 +40,6 @@ pub struct Filter {
     rules: Vec<Rules>,
     /// Makes the scripts for pages, which WebKit knows nothing about.
     engine: Engine,
-    /// Counts the filters, as WebKit may finish an older one later.
-    number: u32,
 }
 
 struct Rules {
@@ -133,12 +131,13 @@ fn generic_hiding_exceptions(lists: &[ListText]) -> Vec<String> {
     let is_host = |host: &&str| {
         host.contains('.') && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
     };
+    let rules = || lists.iter().flat_map(|(rules, _)| rules.lines()).filter(|rule| rule.starts_with("@@"));
+    let cancelled: HashSet<&str> = rules().filter_map(|rule| rule.strip_suffix(",badfilter")).collect();
     let mut sites = Vec::new();
-    for rule in lists.iter().flat_map(|(rules, _)| rules.lines()) {
-        let Some((address, options)) = rule.strip_prefix("@@").and_then(|rule| rule.rsplit_once('$')) else {
-            continue;
-        };
-        if !options.split(',').any(|option| matches!(option, "ghide" | "generichide")) {
+    for rule in rules().filter(|rule| !cancelled.contains(rule)) {
+        let Some((address, options)) = rule[2..].rsplit_once('$') else { continue };
+        let mut names = options.split(',');
+        if !names.any(|option| matches!(option, "ghide" | "generichide")) || options.contains("badfilter") {
             continue;
         }
         let domains = options.split(',').find_map(|option| {
@@ -147,7 +146,8 @@ fn generic_hiding_exceptions(lists: &[ListText]) -> Vec<String> {
         let host = address.strip_prefix("||").and_then(|address| address.strip_suffix('^'));
         match (host, domains) {
             (Some(host), None) => sites.extend(Some(host).filter(is_host)),
-            (None, Some(domains)) if matches!(address, "" | "*") => {
+            // A part of a site can be left out with `~`, but not here.
+            (None, Some(domains)) if matches!(address, "" | "*") && !domains.contains('~') => {
                 sites.extend(domains.split('|').filter(is_host));
             }
             _ => {}
@@ -161,7 +161,6 @@ fn generic_hiding_exceptions(lists: &[ListText]) -> Vec<String> {
 pub struct Installation {
     blocker: Rc<Blocker>,
     proxy: EventLoopProxy<UserEvent>,
-    number: u32,
     version: String,
     names: Vec<String>,
     /// Whether WebKit had compiled the rules before.
@@ -180,20 +179,27 @@ impl Installation {
         proxy: &EventLoopProxy<UserEvent>,
     ) -> (Rc<RefCell<Self>>, Vec<NamedRules>) {
         let PreparedList { engine, version, rules } = list;
-        let previous = blocker.filter.borrow_mut().take();
-        let (previous, number) = previous.map_or((Vec::new(), 0), |filter| (filter.rules, filter.number + 1));
-        *blocker.filter.borrow_mut() = Some(Filter { rules: previous, engine, number });
-        let installation = Self {
+        let previous = blocker.filter.borrow_mut().take().map_or(Vec::new(), |filter| filter.rules);
+        *blocker.filter.borrow_mut() = Some(Filter { rules: previous, engine });
+        blocker.installing.set(true);
+        let compiled = rules.iter().all(|rules| rules.json.is_none());
+        if !compiled {
+            // The new rules replace the earlier ones in the store, one after the other.
+            save_compiled("", &[]);
+        }
+        let mut installation = Self {
             blocker: blocker.clone(),
             proxy: proxy.clone(),
-            number,
             version,
             names: rules.iter().map(|rules| rules.name.clone()).collect(),
-            compiled: rules.iter().all(|rules| rules.json.is_none()),
+            compiled,
             rules: Vec::new(),
             missing: rules.len(),
             failed: false,
         };
+        if rules.is_empty() {
+            installation.finish();
+        }
         (Rc::new(RefCell::new(installation)), rules)
     }
 
@@ -206,18 +212,17 @@ impl Installation {
             }
         }
         self.missing -= 1;
-        if self.missing > 0 {
-            return;
+        if self.missing == 0 {
+            self.finish();
         }
-        let mut filter = self.blocker.filter.borrow_mut();
-        let Some(filter) = filter.as_mut().filter(|filter| filter.number == self.number) else {
-            // WebKit is working on newer lists, or has finished them already. These may have replaced their
-            // rules in the store.
-            save_compiled("", &[]);
-            return;
-        };
+    }
+
+    fn finish(&mut self) {
+        self.blocker.installing.set(false);
         if !self.failed {
-            filter.rules = std::mem::take(&mut self.rules);
+            if let Some(filter) = &mut *self.blocker.filter.borrow_mut() {
+                filter.rules = std::mem::take(&mut self.rules);
+            }
             if !self.compiled {
                 save_compiled(&self.version, &self.names);
             }
@@ -281,10 +286,11 @@ pub fn new_scripts(blocker: &Blocker, scripts: &TabScripts, page: &str, url: &st
         return Vec::new();
     };
     let keys = &mut scripts.borrow_mut().keys;
-    let policy = engine::policy_script(engine, page, url).filter(|script| !keys.contains(&script.key));
-    let is_new = engine::site_key(url).is_some_and(|key| !keys.contains(&key));
-    let site = is_new.then(|| engine::site_script(engine, page, url)).flatten();
-    let scripts: Vec<PageScript> = policy.into_iter().chain(site).collect();
+    let mut scripts = engine::policy_scripts(engine, page, url);
+    scripts.retain(|script| !keys.contains(&script.key));
+    if engine::site_key(url).is_some_and(|key| !keys.contains(&key)) {
+        scripts.extend(engine::site_script(engine, url));
+    }
     keys.extend(scripts.iter().map(|script| script.key.clone()));
     scripts
 }
@@ -316,8 +322,9 @@ mod tests {
 
     #[test]
     fn exempts_sites_from_generic_hiding() {
-        let rules = "##.ad\n@@||A.test^$generichide\n@@*$ghide,domain=b.test|~c.test|d.*\n@@||e.test/x$ghide\n\
-                     @@||f.test^$script\n@@||g.test^$elemhide";
+        let rules = "##.ad\n@@||A.test^$generichide\n@@*$ghide,domain=b.test|d.*\n@@||e.test/x$ghide\n\
+                     @@||f.test^$script\n@@||g.test^$elemhide\n@@*$ghide,domain=h.test|~x.h.test\n\
+                     @@||i.test^$generichide\n@@||i.test^$generichide,badfilter";
         let lists = [(rules.to_owned(), false)];
         assert_eq!(generic_hiding_exceptions(&lists), ["*a.test", "*b.test"]);
         let hiding = convert(&lists, RuleTypes::CosmeticOnly, HIDING, MAX_RULES);

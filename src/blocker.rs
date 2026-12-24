@@ -163,6 +163,8 @@ pub struct Blocker {
     list_loaded: Cell<bool>,
     /// Whether the user changed the rules or lists after the worker read them.
     outdated: Cell<bool>,
+    /// Whether WebKit is still compiling the last lists. It must not get the next ones before it has finished.
+    pub installing: Cell<bool>,
     next_check: Cell<Instant>,
 }
 
@@ -178,6 +180,7 @@ impl Blocker {
             worker: RefCell::new(None),
             list_loaded: Cell::new(false),
             outdated: Cell::new(false),
+            installing: Cell::new(false),
             next_check: Cell::new(Instant::now()),
         };
         if blocker.has_lists() {
@@ -228,8 +231,18 @@ impl Blocker {
         self.settings.borrow().rules.clone()
     }
 
-    pub fn set_rules(&self, rules: String) -> io::Result<()> {
-        self.change(|settings| settings.rules = rules)?;
+    /// Replaces the rules that `rules` has returned.
+    pub fn set_rules(&self, mut rules: String) -> io::Result<()> {
+        let known = self.rules();
+        self.change(|settings| {
+            // Keeps those that another running Ferrium has added since.
+            for rule in settings.rules.lines().filter(|rule| !known.lines().any(|known| known == *rule)) {
+                if !rules.lines().any(|line| line == rule) {
+                    add_line(&mut rules, rule);
+                }
+            }
+            settings.rules = rules;
+        })?;
         self.reload_list();
         Ok(())
     }
@@ -238,12 +251,7 @@ impl Blocker {
     /// be anything. Returns whether it was accepted.
     pub fn hide_on(&self, page: &str, selector: &str) -> io::Result<bool> {
         let Some(site) = site(page).filter(|_| is_plain_selector(selector)) else { return Ok(false) };
-        self.change(|settings| {
-            if !settings.rules.is_empty() && !settings.rules.ends_with('\n') {
-                settings.rules.push('\n');
-            }
-            settings.rules.push_str(&format!("{site}##{selector}\n"));
-        })?;
+        self.change(|settings| add_line(&mut settings.rules, &format!("{site}##{selector}")))?;
         self.reload_list();
         Ok(true)
     }
@@ -339,6 +347,9 @@ impl Blocker {
     /// Keeps the list up to date. Returns when to call this again, and the list when there is a new one.
     pub fn update(&self) -> (Instant, Option<platform::PreparedList>) {
         let now = Instant::now();
+        if self.installing.get() {
+            return (now + WORKER_CHECK, None);
+        }
         let finished = match &*self.worker.borrow() {
             None => None,
             Some(worker) => match worker.try_recv() {
@@ -357,8 +368,9 @@ impl Blocker {
         if now < self.next_check.get() {
             return (self.next_check.get(), None);
         }
-        // Old lists are better than none until the new ones have arrived.
-        let read = !self.list_loaded.get() && self.has_lists();
+        // Old lists are better than none until the new ones have arrived. Without any, this gets rid of rules
+        // that the user has deleted.
+        let read = !self.list_loaded.get() && (self.has_lists() || self.filter.borrow().is_some());
         let folder = self.lists_folder.clone();
         let Settings { rules, lists, .. } = self.settings.borrow().clone();
         let added: Vec<AddedList> = lists.iter().map(|url| AddedList::new(url)).collect();
@@ -380,6 +392,14 @@ impl Blocker {
         *self.worker.borrow_mut() = Some(receiver);
         (now + WORKER_CHECK, None)
     }
+}
+
+fn add_line(rules: &mut String, rule: &str) {
+    if !rules.is_empty() && !rules.ends_with('\n') {
+        rules.push('\n');
+    }
+    rules.push_str(rule);
+    rules.push('\n');
 }
 
 /// Whether a rule with this selector can only hide elements, rather than run scripts or change styles.
@@ -531,6 +551,13 @@ mod tests {
         assert!(!blocker.add_list("http://lists.test/a.txt").unwrap());
         assert!(blocker.add_list(" https://lists.test/a.txt ").unwrap());
 
+        // Another running Ferrium, which has not seen the last rule.
+        let other = Blocker::open(&folder);
+        assert!(blocker.hide_on("https://news.test/", ".late").unwrap());
+        other.set_rules("||ads.test^\nnews.test###ad".into()).unwrap();
+        assert_eq!(other.rules(), "||ads.test^\nnews.test###ad\nnews.test##.late\n");
+        other.set_rules("||ads.test^\nnews.test###ad\n".into()).unwrap();
+
         let blocker = Blocker::open(&folder);
         assert_eq!(blocker.rules(), "||ads.test^\nnews.test###ad\n");
         assert_eq!(blocker.allowed_sites(), ["a.test"]);
@@ -553,6 +580,16 @@ mod tests {
         blocker.update();
         let second = blocker.worker.borrow_mut().take().unwrap().recv().unwrap();
         assert!(blocker.finish(second).is_some());
+
+        #[cfg(windows)]
+        {
+            // Without any lists, the last rules must still go away.
+            *blocker.filter.borrow_mut() = Some(platform::prepare_list(Vec::new()));
+            blocker.set_rules(String::new()).unwrap();
+            blocker.update();
+            let third = blocker.worker.borrow_mut().take().unwrap().recv().unwrap();
+            assert!(third.list.is_some() && third.error.is_none());
+        }
         fs::remove_dir_all(folder).unwrap();
     }
 

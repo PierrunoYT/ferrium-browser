@@ -515,7 +515,11 @@
   $("star").onclick = () => send("toggleBookmark");
   $("shield").onclick = () => send("toggleBlocking");
   $("pick").onclick = () => send("pickElement");
-  $("save").onclick = () => send("setRules", $("rules").value);
+  $("save").onclick = () => {
+    // The answer may have more rules, from another window.
+    savedRules = $("rules").value;
+    send("setRules", savedRules);
+  };
   $("add").onsubmit = event => {
     event.preventDefault();
     send("addList", $("list").value);

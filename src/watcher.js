@@ -24,13 +24,14 @@
   const report = () => {
     if (waiting || !answer || !(classes.length || ids.length)) return;
     waiting = true;
-    setTimeout(() => {
+    // Some scriptlets replace `setTimeout`.
+    AbortSignal.timeout(50).onabort = () => {
       waiting = false;
       answer([classes, ids]);
       answer = null;
       classes = [];
       ids = [];
-    }, 50);
+    };
   };
   new MutationObserver(changes => {
     for (const { type, target, addedNodes } of changes) {

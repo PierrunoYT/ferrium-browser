@@ -35,24 +35,27 @@ pub fn site_key(url: &str) -> Option<String> {
     Some(Url::parse(url).ok()?.host_str()?.to_owned())
 }
 
-/// The key of the script that is only for this address.
-pub fn policy_key(url: &str) -> String {
-    format!("policy {}", without_fragment(url))
+/// The key of the script with the policies for just this address, which is a page of its own or a frame in
+/// another one. The same address can have different policies as a frame.
+pub fn policy_key(page: &str, url: &str) -> String {
+    let place = if page == url { "page" } else { "frame" };
+    format!("policy {place} {}", without_fragment(url))
 }
 
-/// The scriptlets for the site of this address, what hides ads there, and the policies for all its pages.
-/// The address may be a page of its own or a frame in another one.
-pub fn site_script(engine: &Engine, page: &str, url: &str) -> Option<PageScript> {
+/// The key of the script with the policies for all pages of the site.
+pub fn site_policy_key(url: &str) -> Option<String> {
+    Some(format!("policies {}", site_key(url)?))
+}
+
+/// The scriptlets for the site of this address, and what hides ads there.
+pub fn site_script(engine: &Engine, url: &str) -> Option<PageScript> {
     let key = site_key(url)?;
     let resources = engine.url_cosmetic_resources(url);
-    let policies = site_policies(engine, page, url).join(",");
     // uBlock Origin gives its scriptlets the empty object, too.
     let source = format!(
-        "(() => {{\nif (location.hostname !== {}) return;\n({POLICY_SCRIPT})(null, {});\n\
-         ({PAGE_SCRIPT})({}, [{}]);\n\
+        "(() => {{\nif (location.hostname !== {}) return;\n({PAGE_SCRIPT})({}, [{}]);\n\
          const scriptletGlobals = {{}};\n{}}})()",
         quote(&key),
-        quote(&policies),
         quote(&hiding_css(resources.hide_selectors)),
         Vec::from_iter(resources.procedural_actions).join(","),
         resources.injected_script,
@@ -60,23 +63,29 @@ pub fn site_script(engine: &Engine, page: &str, url: &str) -> Option<PageScript>
     Some(PageScript { key, source })
 }
 
-/// The policies that this address has, but not its whole site. On Windows, they can come too late when a tab
-/// stays on a site, so the others are in the script for the site.
-pub fn policy_script(engine: &Engine, page: &str, url: &str) -> Option<PageScript> {
-    let site = site_policies(engine, page, url);
-    let mut policies = policies(engine, page, url);
-    policies.retain(|policy| !site.contains(policy));
-    if policies.is_empty() {
-        return None;
+/// Gives the page or frame at this address its policies. On Windows, a script can come too late when a tab
+/// stays on a site, so the policies for the whole site have their own, which stays. It is missing if the
+/// lists make an exception for this address.
+pub fn policy_scripts(engine: &Engine, page: &str, url: &str) -> Vec<PageScript> {
+    let is_page = page == url;
+    let script = |key, place: &str, policies: &[String]| PageScript {
+        key,
+        source: format!("({POLICY_SCRIPT})({is_page}, {}, {})", quote(place), quote(&policies.join(","))),
+    };
+    let mut own = policies(engine, page, url);
+    let mut scripts = Vec::new();
+    let root = Url::parse(url).ok().filter(|_| is_page).and_then(|url| url.join("/").ok());
+    if let (Some(root), Some(host), Some(key)) = (root, site_key(url), site_policy_key(url)) {
+        let site = policies(engine, root.as_str(), root.as_str());
+        if !site.is_empty() && site.iter().all(|policy| own.contains(policy)) {
+            own.retain(|policy| !site.contains(policy));
+            scripts.push(script(key, &host, &site));
+        }
     }
-    let policies = quote(&policies.join(","));
-    let source = format!("({POLICY_SCRIPT})({}, {policies})", quote(without_fragment(url)));
-    Some(PageScript { key: policy_key(url), source })
-}
-
-fn site_policies(engine: &Engine, page: &str, url: &str) -> Vec<String> {
-    let Some(root) = Url::parse(url).ok().and_then(|url| url.join("/").ok()) else { return Vec::new() };
-    policies(engine, if page == url { root.as_str() } else { page }, root.as_str())
+    if !own.is_empty() {
+        scripts.push(script(policy_key(page, url), without_fragment(url), &own));
+    }
+    scripts
 }
 
 fn policies(engine: &Engine, page: &str, url: &str) -> Vec<String> {
@@ -109,7 +118,7 @@ mod tests {
         let rules = "a.test##+js(trusted-set, x, 1)\na.test##+js(set, y, 1)";
         let script = |trusted| {
             let engine = build(&[(rules.to_owned(), trusted)]);
-            site_script(&engine, "https://a.test/", "https://a.test/").unwrap().source
+            site_script(&engine, "https://a.test/").unwrap().source
         };
         assert!(script(false).contains("\"y\"") && !script(false).contains("\"x\""));
         assert!(script(true).contains("\"y\"") && script(true).contains("\"x\""));
@@ -117,15 +126,18 @@ mod tests {
 
     #[test]
     fn policies_depend_on_the_address_and_the_page_around_it() {
-        let rules = "||a.test/watch$csp=script-src 'none'\n||b.test^$csp=frame-src 'none',domain=a.test";
+        let rules = "||a.test/watch$csp=script-src 'none'\n||b.test^$csp=frame-src 'none',domain=a.test\n\
+                     ||shop.test^$csp=script-src 'none'\n@@||shop.test/pay$csp";
         let engine = build(&[(rules.to_owned(), false)]);
-        let own = |page, url| policy_script(&engine, page, url).is_some();
-        let of_site = |page, url| site_policies(&engine, page, url);
-        assert!(own("https://a.test/watch", "https://a.test/watch"));
-        assert!(!own("https://a.test/", "https://a.test/"));
-        assert!(of_site("https://a.test/watch", "https://a.test/watch").is_empty());
-        assert_eq!(of_site("https://a.test/", "https://b.test/x"), ["frame-src 'none'"]);
-        assert!(!own("https://a.test/", "https://b.test/x"));
-        assert!(of_site("https://b.test/x", "https://b.test/x").is_empty());
+        let keys = |page, url| {
+            Vec::from_iter(policy_scripts(&engine, page, url).into_iter().map(|script| script.key))
+        };
+        let none: [&str; 0] = [];
+        assert_eq!(keys("https://a.test/watch", "https://a.test/watch"), ["policy page https://a.test/watch"]);
+        assert_eq!(keys("https://a.test/", "https://a.test/"), none);
+        assert_eq!(keys("https://a.test/", "https://b.test/x"), ["policy frame https://b.test/x"]);
+        assert_eq!(keys("https://b.test/x", "https://b.test/x"), none);
+        assert_eq!(keys("https://shop.test/a", "https://shop.test/a"), ["policies shop.test"]);
+        assert_eq!(keys("https://shop.test/pay", "https://shop.test/pay"), none);
     }
 }

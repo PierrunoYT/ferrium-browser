@@ -38,15 +38,17 @@ pub fn translate(list: &str) -> String {
 
 fn translate_options(rule: &str) -> Cow<'_, str> {
     let mut rule = Cow::Borrowed(rule);
+    // The opposites of these have no translation.
+    let is_plain = |rule: &str, range: &Range<usize>| !rule[..range.start].ends_with('~');
     // Leaves out requests to other hosts of the same site. The opposite, `strict1p`, would add them, so the
     // engine may refuse it.
-    if let Some(range) = find_option(&rule, "strict3p") {
+    if let Some(range) = find_option(&rule, "strict3p").filter(|range| is_plain(&rule, range)) {
         rule.to_mut().replace_range(range, "3p");
     }
     if let Some(range) = find_option(&rule, "popunder") {
         rule.to_mut().replace_range(range, "popup");
     }
-    if let Some(range) = find_option(&rule, "denyallow=") {
+    if let Some(range) = find_option(&rule, "denyallow=").filter(|range| is_plain(&rule, range)) {
         let domains = rule[range.start + "denyallow=".len()..range.end].replace('|', "|~");
         rule.to_mut().replace_range(range, &format!("to=~{domains}"));
     }
@@ -111,7 +113,8 @@ impl Parser<'_> {
         }
         if self.take("(") {
             let result = self.any();
-            return self.take(")") && result;
+            self.failed |= !self.take(")");
+            return result;
         }
         let is_part = |c: char| c.is_ascii_alphanumeric() || c == '_';
         let end = self.rest.find(|c| !is_part(c)).unwrap_or(self.rest.len());
@@ -140,6 +143,7 @@ mod tests {
             ("*$denyallow=a.com", "*$to=~a.com"),
             ("/x/$script,3p,strict3p,match-case", "/x/$script,3p,3p,match-case"),
             ("||a.com^$strict3p", "||a.com^$3p"),
+            ("||a.com^$~strict3p", "||a.com^$~strict3p"),
             ("/x/$xhr,1p,strict1p", "/x/$xhr,1p,strict1p"),
             ("*$popunder,domain=a.com", "*$popup,domain=a.com"),
             ("||a.com^$~popunder", "||a.com^$~popup"),
@@ -170,6 +174,7 @@ mod tests {
             (" ext_ublock || env_firefox && env_firefox", true),
             (" !(env_firefox || ext_ublock)", false),
             (" (ext_ublock", false),
+            (" !(env_firefox", false),
             (" ext_ublock ?", false),
             (" true", true),
             (" !", false),

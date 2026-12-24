@@ -6,6 +6,8 @@
 // CSS, such as hiding whatever contains a certain text. `rules` has the format of the `adblock` crate, and
 // the operators work as in uBlock Origin.
 (css, rules) => {
+  // Some scriptlets, which run after this, replace the one of the page.
+  const { setTimeout } = window;
   const unquote = text => {
     const [, , inner] = /^(["'])(.*)\1$/s.exec(text) ?? [];
     return inner === undefined ? text : inner.replace(/\\(["'\\])/g, "$1");
