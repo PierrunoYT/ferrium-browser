@@ -75,6 +75,17 @@
     -webkit-user-select: text; user-select: text;
   }
   #notice { max-width: 40%; padding: 0 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #find {
+    flex: none; display: flex; align-items: center; width: 320px; max-width: 45%; height: 32px;
+    border-radius: 16px; background: var(--field);
+  }
+  #find:focus-within { outline: 2px solid var(--accent); outline-offset: -1px; }
+  #find input {
+    flex: 1; min-width: 0; height: 100%; padding: 0 0 0 14px; border: 0; outline: 0; background: none;
+    color: inherit; font: inherit; -webkit-user-select: text; user-select: text;
+  }
+  #find span { padding: 0 6px; color: var(--muted); white-space: nowrap; }
+  #find button { width: 28px; height: 28px; border-radius: 14px; }
   #star { width: 28px; height: 28px; margin-right: 4px; border-radius: 14px; }
   #star[aria-pressed=true] { color: var(--accent); }
   #star[aria-pressed=true] svg { fill: currentColor; }
@@ -123,6 +134,13 @@
     <span id="insecure" hidden>Not secure</span>
     <input id="address" role="combobox" aria-label="Address" aria-controls="suggestions" aria-expanded="false" aria-autocomplete="list" placeholder="Search or enter address" autocomplete="off" spellcheck="false">
     <button id="star" type="button" aria-label="Bookmark" hidden><svg viewBox="0 0 16 16"><path d="m8 1.800 1.900 3.900 4.300.6-3.100 3 .7 4.300L8 11.600l-3.800 2 .7-4.300-3.100-3 4.300-.6z"/></svg></button>
+  </form>
+  <form id="find" role="search" hidden>
+    <input id="needle" aria-label="Find in page" placeholder="Find in page" autocomplete="off" spellcheck="false">
+    <span id="matches" role="status"></span>
+    <button id="previous" type="button" aria-label="Previous match"><svg viewBox="0 0 16 16"><path d="m4 10 4-4 4 4"/></svg></button>
+    <button id="next" type="button" aria-label="Next match"><svg viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></svg></button>
+    <button id="stop" type="button" aria-label="Close" title="Close (Esc)"><svg viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
   </form>
   <span id="notice" role="status" hidden></span>
   <button id="lists" aria-label="Bookmarks and history"><svg viewBox="0 0 16 16"><path d="M3 3h10M3 8h10M3 13h10"/></svg></button>
@@ -204,7 +222,10 @@
       tab.tabIndex = id === next.active ? 0 : -1;
       tab.classList.toggle("loading", loading);
     }
-    if (switched) tabs.get(next.active).scrollIntoView({ inline: "nearest" });
+    if (switched) {
+      tabs.get(next.active).scrollIntoView({ inline: "nearest" });
+      $("find").hidden = true;
+    }
 
     const loading = next.tabs.find(tab => tab.id === next.active).loading;
     const reload = $("reload");
@@ -339,6 +360,33 @@
     if (document.activeElement === address && document.hasFocus() && address.value === typed) showSuggestions(pages);
   };
 
+  window.showFind = () => {
+    $("find").hidden = false;
+    $("needle").focus();
+    $("needle").select();
+    find(false, false);
+  };
+  let stepping = false;
+  function find(backwards, again) {
+    const text = $("needle").value;
+    stepping = again;
+    if (!again) $("matches").textContent = "";
+    if (text) send("find", { text, backwards, again });
+  }
+  window.findAgain = backwards => {
+    if ($("find").hidden) send("showFind"); else find(backwards, true);
+  };
+  window.showMatches = count => {
+    // WebKitGTK only counts the matches of a new search.
+    if (!$("needle").value || (stepping && count !== 0)) return;
+    $("matches").textContent = count === null ? "" : count === 0 ? "No matches"
+      : count === 1 ? "1 match" : count > 1000 ? "Over 1000" : `${count} matches`;
+  };
+  function closeFind() {
+    $("find").hidden = true;
+    send("stopFind");
+  }
+
   window.focusAddress = () => { address.focus(); address.select(); };
 
   let noticeTimer;
@@ -356,6 +404,18 @@
   $("lists").title = "Bookmarks and history";
   $("bookmarks").title = hint("Bookmarks", "Ctrl+Shift+O", "⌥⌘B");
   $("history").title = hint("History", "Ctrl+H", "⌘Y");
+
+  $("previous").title = hint("Previous match", "Shift+F3", "⇧⌘G");
+  $("next").title = hint("Next match", "F3", "⌘G");
+  $("needle").oninput = () => find(false, false);
+  $("previous").onclick = () => find(true, true);
+  $("next").onclick = () => find(false, true);
+  $("stop").onclick = closeFind;
+  $("find").onsubmit = event => event.preventDefault();
+  $("find").onkeydown = event => {
+    if (event.key === "Escape") closeFind();
+    else if (event.key === "Enter" && event.target === $("needle")) find(event.shiftKey, true);
+  };
 
   $("new").onclick = () => send("newTab");
   $("back").onclick = () => send("back");

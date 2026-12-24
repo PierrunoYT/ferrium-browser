@@ -49,6 +49,16 @@ pub fn shortcut(key: Key, modifiers: Modifiers) -> Option<Command> {
         (true, false, false, Char('d')) => Command::ToggleBookmark,
         (true, true, false, Char('o')) => Command::TogglePanel(Panel::Bookmarks),
         (true, false, false, Char('h')) => Command::TogglePanel(Panel::History),
+        #[cfg(not(windows))]
+        (true, false, false, Char('f')) => Command::ShowFind,
+        #[cfg(not(windows))]
+        (true, false, false, Char('g')) | (false, false, false, Function(3)) => {
+            Command::FindAgain { backwards: false }
+        }
+        #[cfg(not(windows))]
+        (true, true, false, Char('g')) | (false, true, false, Function(3)) => {
+            Command::FindAgain { backwards: true }
+        }
         // WebView2 has its own zoom and print.
         (true, _, false, Char('+' | '=')) if cfg!(target_os = "linux") => Command::ZoomIn,
         (true, false, false, Char('-')) if cfg!(target_os = "linux") => Command::ZoomOut,

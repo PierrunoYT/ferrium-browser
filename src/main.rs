@@ -85,6 +85,27 @@ enum Command {
     Suggest(String),
     /// Shows that many logical pixels of suggestions below the toolbar, in front of the page.
     ResizeSuggestions(f64),
+    /// Shows the field for finding text in the page. WebView2 has its own.
+    #[cfg(not(windows))]
+    ShowFind,
+    #[cfg(not(windows))]
+    Find(FindQuery),
+    /// Goes to the next match, or to the previous one.
+    #[cfg(not(windows))]
+    FindAgain {
+        backwards: bool,
+    },
+    #[cfg(not(windows))]
+    StopFind,
+}
+
+#[cfg(not(windows))]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+struct FindQuery {
+    text: String,
+    backwards: bool,
+    /// Whether to go on from the current match, rather than to check whether it still matches.
+    again: bool,
 }
 
 /// A list that the toolbar can show in place of the page.
@@ -120,6 +141,9 @@ enum UserEvent {
     /// The page at this address replaced the previous one.
     #[cfg(not(windows))]
     Committed(TabId, String),
+    /// How often a page contains the text to find, or `None` if it does but nobody knows how often.
+    #[cfg(not(windows))]
+    Found(TabId, Option<u32>),
     /// A page entered or left fullscreen. WebKit handles this alone on macOS.
     #[cfg(not(target_os = "macos"))]
     Fullscreen(TabId, bool),
@@ -537,6 +561,8 @@ impl App {
                 && i != index
             {
                 webview.set_visible(false)?;
+                #[cfg(not(windows))]
+                platform::stop_find(webview);
             }
         }
         self.focus_page()?;
@@ -742,6 +768,12 @@ impl App {
                     self.render()?;
                 }
             }
+            #[cfg(not(windows))]
+            UserEvent::Found(id, matches) => {
+                if self.tabs[self.active].id == id {
+                    self.call_shell("showMatches", &matches)?;
+                }
+            }
             #[cfg(windows)]
             UserEvent::Navigating(id, url) => {
                 if let Some(index) = self.position(id) {
@@ -913,6 +945,26 @@ impl App {
             Command::ResizeSuggestions(height) => {
                 self.suggestions_height = height;
                 self.layout()?;
+            }
+            #[cfg(not(windows))]
+            Command::ShowFind => {
+                self.hide_panel()?;
+                self.show_shell()?;
+                self.shell_focused.set(true);
+                self.focus_webview(&self.factory.shell)?;
+                self.call_shell("showFind", &())?;
+            }
+            #[cfg(not(windows))]
+            Command::Find(query) => {
+                let Tab { id, .. } = self.tabs[self.active];
+                platform::find(page, id, &self.factory.proxy, &query);
+            }
+            #[cfg(not(windows))]
+            Command::FindAgain { backwards } => self.call_shell("findAgain", &backwards)?,
+            #[cfg(not(windows))]
+            Command::StopFind => {
+                platform::stop_find(page);
+                self.focus_page()?;
             }
             Command::OpenInNewTab(input) => {
                 if let Some(url) = address::resolve(&input) {

@@ -16,6 +16,7 @@ Notable changes to Ferrium are listed here. The format follows
 - History. Ctrl+H (⌘Y on macOS) shows the pages you visited, to search, remove or clear them. It stays on
   your computer.
 - The address bar suggests visited pages and bookmarks while you type. The arrow keys choose one.
+- Finding text in a page on macOS (⌘F) and Linux (Ctrl+F). Windows had it already.
 - Ctrl+Shift+T (⇧⌘T on macOS) reopens the tab you closed last, and then the ones before it.
 
 ### Changed

@@ -25,7 +25,7 @@ use tao::{
     window::{Icon, Window, WindowBuilder},
 };
 use webkit2gtk::{
-    GeolocationPermissionRequest, LoadEvent, NotificationPermissionRequest, PermissionRequest,
+    FindControllerExt, FindOptions, GeolocationPermissionRequest, LoadEvent, NotificationPermissionRequest, PermissionRequest,
     PermissionRequestExt, PolicyDecisionExt, PolicyDecisionType, ResponsePolicyDecision,
     ResponsePolicyDecisionExt, URIResponseExt, UserMediaPermissionRequest,
     UserMediaPermissionRequestExt, WebContextExt, WebViewExt,
@@ -36,11 +36,13 @@ use wry::{
 };
 
 use super::shortcuts::{Key, Modifiers, shortcut};
-use crate::{SHELL_HEIGHT, TabId, UserEvent};
+use crate::{FindQuery, SHELL_HEIGHT, TabId, UserEvent};
 
 pub const START_HINT: &str = "It needs WebKitGTK 4.1 and user namespaces. See the README.";
 const ICON: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/icon.rgba"));
 const ICON_SIZE: u32 = 128;
+/// Pages with more matches only say so.
+const MAX_MATCHES: u32 = 1000;
 
 pub type Opener = NewWindowOpener;
 
@@ -214,6 +216,7 @@ fn key(key: gdk::keys::Key) -> Option<Key> {
         keys::Right => Key::Right,
         keys::Page_Up | keys::KP_Page_Up => Key::PageUp,
         keys::Page_Down | keys::KP_Page_Down => Key::PageDown,
+        keys::F3 => Key::Function(3),
         keys::F4 => Key::Function(4),
         keys::F5 => Key::Function(5),
         keys::F6 => Key::Function(6),
@@ -269,6 +272,14 @@ pub fn attach_tab(
             None
         });
     }
+    if let Some(finder) = webview.find_controller() {
+        let events = proxy.clone();
+        finder.connect_found_text(move |_, matches| {
+            let _ = events.send_event(UserEvent::Found(id, Some(matches)));
+        });
+        let failed = sender(|id| UserEvent::Found(id, Some(0)));
+        finder.connect_failed_to_find_text(move |_| failed());
+    }
     // On `window.close()`, wry destroys the page before any other handler of `close` runs.
     let closed = sender(UserEvent::Closed);
     webview.connect_destroy(move |_| closed());
@@ -305,6 +316,23 @@ pub fn attach_tab(
         ask_permission(webview, request, host.borrow().as_deref())
     });
     Ok(Hooks)
+}
+
+/// The answer arrives as `UserEvent::Found`.
+pub fn find(tab: &WebView, _id: TabId, _proxy: &EventLoopProxy<UserEvent>, query: &FindQuery) {
+    let Some(finder) = tab.webview().find_controller() else { return };
+    if query.again && finder.search_text().is_some_and(|text| text == query.text) {
+        if query.backwards { finder.search_previous() } else { finder.search_next() }
+    } else {
+        let options = FindOptions::CASE_INSENSITIVE | FindOptions::WRAP_AROUND;
+        finder.search(&query.text, options.bits(), MAX_MATCHES);
+    }
+}
+
+pub fn stop_find(tab: &WebView) {
+    if let Some(finder) = tab.webview().find_controller() {
+        finder.search_finish();
+    }
 }
 
 fn is_attachment(response: &webkit2gtk::URIResponse) -> bool {

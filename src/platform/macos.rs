@@ -10,11 +10,11 @@ use std::{
     error::Error,
     ffi::c_void,
     path::PathBuf,
-    ptr,
+    ptr::{self, NonNull},
     rc::Rc,
 };
 
-use block2::Block;
+use block2::{Block, RcBlock};
 use muda::{
     Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu,
     accelerator::{Accelerator, Code, Key, KeyAccelerator, Modifiers},
@@ -33,7 +33,7 @@ use objc2_foundation::{
     NSPoint, NSRect, NSSize, NSString, NSURL, NSURLErrorCancelled, NSURLErrorDomain,
     NSURLErrorFailingURLErrorKey, NSURLRequest, ns_string,
 };
-use objc2_web_kit::{WKFrameInfo, WKNavigation, WKNavigationDelegate, WKUIDelegate, WKWebView};
+use objc2_web_kit::{WKFindConfiguration, WKFindResult, WKFrameInfo, WKNavigation, WKNavigationDelegate, WKUIDelegate, WKWebView};
 use tao::{
     event_loop::{EventLoop, EventLoopProxy},
     window::{Window, WindowBuilder},
@@ -44,7 +44,7 @@ use wry::{
 };
 
 use super::bounds::{page_bounds, shell_bounds};
-use crate::{Command, Panel, TabId, UserEvent};
+use crate::{Command, FindQuery, Panel, TabId, UserEvent};
 
 pub const START_HINT: &str = "It needs macOS 12 or later.";
 /// Without the Safari part, many sites call the browser unsupported.
@@ -212,6 +212,15 @@ fn menu(commands: &mut Vec<(MenuId, Command)>) -> muda::Result<Menu> {
             &PredefinedMenuItem::copy(None),
             &PredefinedMenuItem::paste(None),
             &PredefinedMenuItem::select_all(None),
+            &separator(),
+            &item("Find…", cmd, Code::KeyF, Command::ShowFind),
+            &item("Find Next", cmd, Code::KeyG, Command::FindAgain { backwards: false }),
+            &item(
+                "Find Previous",
+                cmd | Modifiers::SHIFT,
+                Code::KeyG,
+                Command::FindAgain { backwards: true },
+            ),
         ],
     )?;
     // The plus key is somewhere else on every keyboard.
@@ -329,6 +338,34 @@ pub fn stop(tab: &WebView) -> wry::Result<()> {
     unsafe { tab.webview().stopLoading() };
     Ok(())
 }
+
+/// The answer arrives as `UserEvent::Found`. WebKit selects the match.
+pub fn find(tab: &WebView, id: TabId, proxy: &EventLoopProxy<UserEvent>, query: &FindQuery) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let webview = tab.webview();
+    let proxy = proxy.clone();
+    let found = RcBlock::new(move |result: NonNull<WKFindResult>| {
+        let found = unsafe { result.as_ref().matchFound() };
+        let _ = proxy.send_event(UserEvent::Found(id, (!found).then_some(0)));
+    });
+    unsafe {
+        if !query.again {
+            // WebKit searches after the selection, which would skip the match while the user types on.
+            let script = ns_string!("getSelection().rangeCount && getSelection().collapseToStart()");
+            webview.evaluateJavaScript_completionHandler(script, None);
+        }
+        let configuration = WKFindConfiguration::new(mtm);
+        configuration.setBackwards(query.backwards);
+        webview.findString_withConfiguration_completionHandler(
+            &NSString::from_str(&query.text),
+            Some(&configuration),
+            &found,
+        );
+    }
+}
+
+/// The match stays selected, as in Safari.
+pub fn stop_find(_tab: &WebView) {}
 
 struct ObserverIvars {
     webview: Retained<WKWebView>,

@@ -52,8 +52,7 @@ Ferrium is one of the open-source desktop apps from [Pierruno](https://pierruno.
 - **Light or dark.** The toolbar follows the system setting.
 - **Small.** The download is under 3 MB, because Ferrium uses the web engine of the system.
 
-Ad blocking is not included yet. Finding text in a page works only on Windows so far, and websites cannot
-get your location on macOS.
+Ad blocking is not included yet, and websites cannot get your location on macOS.
 
 ## Requirements
 
@@ -136,6 +135,8 @@ later ones.
 | Ctrl+L, Alt+D, F6 | ⌘L | Go to the address bar |
 | Alt+Left, Alt+Right | ⌘[, ⌘] | Back, forward |
 | Ctrl+R, F5 | ⌘R | Reload |
+| Ctrl+F | ⌘F | Find text in the page |
+| F3, Shift+F3 | ⌘G, ⇧⌘G | Next match, previous match |
 | Ctrl+D | ⌘D | Add or remove a bookmark |
 | Ctrl+Shift+O | ⌥⌘B | Show bookmarks |
 | Ctrl+H | ⌘Y | Show history |
