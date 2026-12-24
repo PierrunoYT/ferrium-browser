@@ -8,6 +8,7 @@
 compile_error!("Ferrium supports Windows, macOS and Linux");
 
 mod address;
+mod blocker;
 mod bookmarks;
 mod history;
 mod platform;
@@ -16,17 +17,20 @@ mod session;
 mod start;
 
 use std::{
+    borrow::Cow,
     cell::{Cell, RefCell},
     env,
     rc::Rc,
+    time::Instant,
 };
 
+use blocker::Blocker;
 use bookmarks::{Bookmark, Bookmarks};
 use history::History;
 use profile::Search;
 use serde::{Deserialize, Serialize};
 use session::{SavedTab, Session, SessionFile};
-use start::{START, StartPage};
+use start::START;
 use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
@@ -80,6 +84,10 @@ enum Command {
     SearchPanel(String),
     RemoveItem(String),
     ClearHistory,
+    /// Blocks ads on the site of the active page, or allows them.
+    ToggleBlocking,
+    /// Blocks ads, except on the allowed sites, or nowhere.
+    EnableBlocking(bool),
     OpenInNewTab(String),
     /// Asks for pages that fit the text in the address bar.
     Suggest(String),
@@ -108,12 +116,20 @@ struct FindQuery {
     again: bool,
 }
 
+#[derive(Serialize)]
+struct Suggestions {
+    /// What the user had typed, which may have changed by now.
+    input: String,
+    pages: Vec<Bookmark>,
+}
+
 /// A list that the toolbar can show in place of the page.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum Panel {
     Bookmarks,
     History,
+    AdBlocking,
 }
 
 #[derive(Serialize)]
@@ -144,6 +160,9 @@ enum UserEvent {
     /// How often a page contains the text to find, or `None` if it does but nobody knows how often.
     #[cfg(not(windows))]
     Found(TabId, Option<u32>),
+    /// WebKit has loaded the list of ads, or failed to.
+    #[cfg(not(windows))]
+    FilterChanged,
     /// A page entered or left fullscreen. WebKit handles this alone on macOS.
     #[cfg(not(target_os = "macos"))]
     Fullscreen(TabId, bool),
@@ -202,6 +221,9 @@ struct ShellState<'a> {
     can_go_forward: bool,
     /// `None` if the page cannot be a bookmark.
     bookmarked: Option<bool>,
+    /// Whether ads are blocked on this page. `None` if that is off everywhere, or if it is no web page.
+    blocking: Option<bool>,
+    blocking_enabled: bool,
     panel: Option<Panel>,
 }
 
@@ -219,7 +241,7 @@ impl Tab {
     }
 
     /// Reads the address from the webview.
-    fn update_url(&mut self, start: &StartPage) {
+    fn update_url(&mut self) {
         let Some(Page { webview, .. }) = &self.page else { return };
         // Fails after a crash, and in WKWebView until a page starts loading.
         let Ok(url) = webview.url() else { return };
@@ -229,7 +251,7 @@ impl Tab {
         if platform::is_loading(webview) && !address::same_origin(&url, &self.url) {
             return;
         }
-        self.url = start.recognize(url);
+        self.url = start::recognize(url);
     }
 
     /// The address to show and to open again.
@@ -238,18 +260,19 @@ impl Tab {
     }
 
     /// The address of the page on screen, unless it only makes sense in this tab.
-    fn lasting_url(&self) -> Option<&str> {
-        Some(&*self.url).filter(|url| is_lasting(url) && self.pending.is_none())
+    fn lasting_url(&self) -> Option<Cow<'_, str>> {
+        let url = Some(&*self.url).filter(|url| is_lasting(url) && self.pending.is_none());
+        url.map(address::without_password)
     }
 
     /// Returns `None` for pages that cannot be opened again, such as an empty popup.
     fn save(&self) -> Option<SavedTab> {
         let url = match self.address() {
-            START => "",
-            url if is_lasting(url) => url,
+            START => String::new(),
+            url if is_lasting(url) => address::without_password(url).into(),
             _ => return None,
         };
-        Some(SavedTab { url: url.to_owned(), title: self.title.clone() })
+        Some(SavedTab { url, title: self.title.clone() })
     }
 }
 
@@ -268,7 +291,7 @@ struct TabFactory {
     context: RefCell<WebContext>,
     next_id: Cell<TabId>,
     proxy: EventLoopProxy<UserEvent>,
-    start: RefCell<StartPage>,
+    blocker: Rc<Blocker>,
 }
 
 impl TabFactory {
@@ -350,12 +373,12 @@ impl TabFactory {
         if cfg!(target_os = "macos") {
             builder = with_downloads(builder, &self.proxy);
         }
-        if let Some(url) = url {
-            let start = self.start.borrow();
-            builder = builder.with_url(if url == START { start.address() } else { url });
-        }
         let webview = self.host.build_tab(&self.window, &self.shell, builder, opener)?;
-        let hooks = platform::attach_tab(&webview, id, &self.proxy)?;
+        let hooks = platform::attach_tab(&webview, id, &self.proxy, &self.blocker)?;
+        // Only now, so that nothing of the first page gets past the ad blocker.
+        if let Some(url) = url {
+            webview.load_url(if url == START { &start::ADDRESS } else { url })?;
+        }
         Ok(Page { webview, _hooks: hooks })
     }
 }
@@ -423,6 +446,8 @@ struct App {
 
 impl App {
     fn new(event_loop: &EventLoop<UserEvent>) -> Result<Self, Box<dyn std::error::Error>> {
+        let folder = platform::profile_dir().ok_or("the folder for the browser profile is unknown")?;
+        let blocker = Rc::new(Blocker::open(&folder));
         let window = WindowBuilder::new()
             .with_title("Ferrium")
             .with_inner_size(LogicalSize::new(1280.0, 800.0))
@@ -452,12 +477,14 @@ impl App {
                 }
             });
         let shell = host.build_shell(&window, shell)?;
-        let folder = platform::profile_dir().ok_or("the folder for the browser profile is unknown")?;
         let session = SessionFile::open(&folder).unwrap_or_else(|error| {
             eprintln!("ferrium: cannot save the open tabs: {error}");
             None
         });
         let bookmarks = Bookmarks::open(&folder);
+        if let Some(list) = blocker.first_list() {
+            platform::install_list(&blocker, list, &proxy);
+        }
 
         let mut app = Self {
             tabs: Vec::new(),
@@ -473,7 +500,7 @@ impl App {
                 context: RefCell::new(context),
                 next_id: Cell::new(0),
                 proxy,
-                start: RefCell::new(StartPage::new(bookmarks.list())),
+                blocker,
             }),
             bookmarks,
             active: 0,
@@ -544,12 +571,21 @@ impl App {
         self.select(self.tabs.len() - 1)
     }
 
-    fn select(&mut self, index: usize) -> wry::Result<()> {
-        let Some(tab) = self.tabs.get_mut(index) else { return Ok(()) };
+    /// Loads the page of a restored tab, unless that has happened.
+    fn wake(&mut self, index: usize) -> wry::Result<()> {
+        let tab = &mut self.tabs[index];
         if tab.page.is_none() {
             tab.page = Some(self.factory.build_page(tab.id, Some(tab.address()), None)?);
             tab.loading = true;
         }
+        Ok(())
+    }
+
+    fn select(&mut self, index: usize) -> wry::Result<()> {
+        if index >= self.tabs.len() {
+            return Ok(());
+        }
+        self.wake(index)?;
         self.active = index;
         self.panel = None;
         self.show_shell()?;
@@ -582,6 +618,10 @@ impl App {
 
     /// Closes a tab. Returns `false` once none are left.
     fn close(&mut self, index: usize) -> wry::Result<bool> {
+        // The active tab must have a page, so give one to the next tab before this one is gone.
+        if index == self.active && self.tabs.len() > 1 {
+            self.wake(if index + 1 < self.tabs.len() { index + 1 } else { index - 1 })?;
+        }
         self.tabs.remove(index);
         if self.tabs.is_empty() {
             return Ok(false);
@@ -621,6 +661,7 @@ impl App {
     /// Lists what matches the query.
     fn fill_panel(&self, query: &str) -> wry::Result<()> {
         let search = Search::new(query);
+        let allowed_sites;
         let items: Vec<PanelItem> = match self.panel {
             Some(Panel::Bookmarks) => self
                 .bookmarks
@@ -635,20 +676,30 @@ impl App {
                 .take(MAX_SHOWN_PAGES)
                 .map(|page| PanelItem { title: &page.title, url: &page.url, time: Some(page.time) })
                 .collect(),
+            Some(Panel::AdBlocking) => {
+                allowed_sites = self.factory.blocker.allowed_sites();
+                let sites = allowed_sites.iter().filter(|site| search.matches(site, ""));
+                sites.map(|site| PanelItem { title: site, url: site, time: None }).collect()
+            }
             None => return Ok(()),
         };
         self.call_shell("showItems", &items)
     }
 
-    /// Adds the page on screen to the history, or corrects its title there.
-    fn record_visit(&mut self, index: usize) {
+    /// Adds the page on screen to the history, or corrects its title there. `loaded` tells whether the page
+    /// has just been loaded.
+    fn record_visit(&mut self, index: usize, loaded: bool) {
         let tab = &mut self.tabs[index];
-        let Some(url) = tab.lasting_url().filter(|url| tab.failed.as_deref() != Some(*url)) else { return };
-        let saved = if tab.visited == url {
-            self.history.set_title(url, &tab.title)
+        if tab.failed.as_ref() == Some(&tab.url) {
+            return;
+        }
+        let Some(url) = tab.lasting_url().map(Cow::into_owned) else { return };
+        // The user may have removed the page from the history before loading it again.
+        let saved = if tab.visited == url && !(loaded && !self.history.contains(&url)) {
+            self.history.set_title(&url, &tab.title)
         } else {
-            let saved = self.history.visit(url, &tab.title);
-            tab.visited = url.to_owned();
+            let saved = self.history.visit(&url, &tab.title);
+            tab.visited = url;
             saved
         };
         if let Err(error) = saved {
@@ -669,6 +720,37 @@ impl App {
         }
     }
 
+    /// Applies a changed setting of the ad blocker.
+    fn change_blocking(&self, saved: std::io::Result<()>) -> wry::Result<()> {
+        if let Err(error) = saved {
+            eprintln!("ferrium: cannot save the settings of the ad blocker: {error}");
+            return self.notify("Could not change the ad blocker");
+        }
+        #[cfg(not(windows))]
+        self.apply_filter();
+        self.render()
+    }
+
+    /// WebKit blocks by itself. This tells it on which pages.
+    #[cfg(not(windows))]
+    fn apply_filter(&self) {
+        for tab in &self.tabs {
+            if let Some(Page { webview, .. }) = &tab.page {
+                platform::apply_filter(webview, &self.factory.blocker, tab.address());
+            }
+        }
+    }
+
+    /// Keeps the list of ads up to date. Returns when to call this again.
+    fn update_blocker(&self) -> Instant {
+        let TabFactory { blocker, proxy, .. } = &*self.factory;
+        let (next, list) = blocker.update();
+        if let Some(list) = list {
+            platform::install_list(blocker, list, proxy);
+        }
+        next
+    }
+
     /// Also brings the start pages up to date.
     fn change_bookmarks(
         &mut self,
@@ -678,16 +760,20 @@ impl App {
             eprintln!("ferrium: cannot save the bookmarks: {error}");
             return self.notify("Could not save the bookmarks");
         }
-        self.factory.start.borrow_mut().update(self.bookmarks.list());
-        for Tab { page, url, pending, .. } in &self.tabs {
-            if let Some(Page { webview, .. }) = page
-                && url == START
-                && pending.is_none()
-            {
-                webview.load_url(self.factory.start.borrow().address())?;
-            }
+        for tab in &self.tabs {
+            self.show_bookmarks(tab)?;
         }
         self.render()
+    }
+
+    /// Lists the bookmarks if the tab shows the start page.
+    fn show_bookmarks(&self, tab: &Tab) -> wry::Result<()> {
+        match &tab.page {
+            Some(Page { webview, .. }) if tab.url == START => {
+                webview.evaluate_script(&start::bookmarks_script(self.bookmarks.list()))
+            }
+            _ => Ok(()),
+        }
     }
 
     fn notify(&self, message: &str) -> wry::Result<()> {
@@ -711,7 +797,7 @@ impl App {
             UserEvent::Changed(id) => {
                 if let Some(index) = self.position(id) {
                     let tab = &mut self.tabs[index];
-                    tab.update_url(&self.factory.start.borrow());
+                    tab.update_url();
                     tab.pending = None;
                     if index == self.active {
                         self.render()?;
@@ -724,7 +810,7 @@ impl App {
                     // Sites that change the page without loading a new one give it a new title. Those that
                     // only keep the address up to date, such as maps, would flood the history.
                     if !self.tabs[index].loading {
-                        self.record_visit(index);
+                        self.record_visit(index, false);
                     }
                     self.render()?;
                 }
@@ -736,8 +822,13 @@ impl App {
                     if !loading {
                         tab.pending = None;
                         #[cfg(not(windows))]
-                        tab.update_url(&self.factory.start.borrow());
-                        self.record_visit(index);
+                        {
+                            tab.update_url();
+                            // The next page may have failed or become a download, so that this one stays.
+                            platform::apply_filter(tab.webview(), &self.factory.blocker, &tab.url);
+                        }
+                        self.record_visit(index, true);
+                        self.show_bookmarks(&self.tabs[index])?;
                     }
                     self.render()?;
                 }
@@ -751,9 +842,12 @@ impl App {
             UserEvent::AddressReported(id) => {
                 if let Some(index) = self.position(id) {
                     let tab = &mut self.tabs[index];
-                    tab.update_url(&self.factory.start.borrow());
+                    tab.update_url();
                     let reported = tab.webview().url().ok();
-                    tab.pending.take_if(|pending| Some(&*pending) != reported.as_ref());
+                    // A new tab has no page yet that could pose as the next one.
+                    if !tab.url.is_empty() {
+                        tab.pending.take_if(|pending| Some(&*pending) != reported.as_ref());
+                    }
                     self.render()?;
                 }
             }
@@ -761,7 +855,7 @@ impl App {
             UserEvent::Committed(id, url) => {
                 if let Some(index) = self.position(id) {
                     let tab = &mut self.tabs[index];
-                    tab.url = self.factory.start.borrow().recognize(url);
+                    tab.url = start::recognize(url);
                     tab.pending = None;
                     // The error itself arrives as a page at the address that failed.
                     tab.failed.take_if(|failed| *failed != tab.url);
@@ -774,6 +868,8 @@ impl App {
                     self.call_shell("showMatches", &matches)?;
                 }
             }
+            #[cfg(not(windows))]
+            UserEvent::FilterChanged => self.apply_filter(),
             #[cfg(windows)]
             UserEvent::Navigating(id, url) => {
                 if let Some(index) = self.position(id) {
@@ -916,7 +1012,7 @@ impl App {
             }
             Command::ToggleBookmark => {
                 let tab = &self.tabs[self.active];
-                if let Some(url) = tab.lasting_url().map(str::to_owned) {
+                if let Some(url) = tab.lasting_url().map(Cow::into_owned) {
                     if self.bookmarks.contains(&url) {
                         self.change_bookmarks(|bookmarks| bookmarks.remove(&url))?;
                     } else {
@@ -933,14 +1029,29 @@ impl App {
             Command::RemoveItem(url) => match self.panel {
                 Some(Panel::Bookmarks) => self.change_bookmarks(|bookmarks| bookmarks.remove(&url))?,
                 Some(Panel::History) => self.change_history(|history| history.remove(&url))?,
+                Some(Panel::AdBlocking) => self.change_blocking(self.factory.blocker.remove_site(&url))?,
                 None => {}
             },
+            Command::ToggleBlocking => {
+                let blocker = &self.factory.blocker;
+                if let Some(url) = self.tabs[self.active].lasting_url() {
+                    let active = blocker.is_active_on(&url);
+                    self.change_blocking(if active { blocker.allow(&url) } else { blocker.disallow(&url) })?;
+                    // Ads that are in the cache already would stay.
+                    platform::reload_without_cache(page)?;
+                    self.call_shell("refreshPanel", &())?;
+                }
+            }
+            Command::EnableBlocking(enabled) => {
+                self.change_blocking(self.factory.blocker.enable(enabled))?;
+            }
             Command::ClearHistory => {
                 self.change_history(History::clear)?;
                 self.call_shell("refreshPanel", &())?;
             }
             Command::Suggest(input) => {
-                self.call_shell("suggest", &self.history.suggest(&input, self.bookmarks.list()))?;
+                let pages = self.history.suggest(&input, self.bookmarks.list());
+                self.call_shell("suggest", &Suggestions { input, pages })?;
             }
             Command::ResizeSuggestions(height) => {
                 self.suggestions_height = height;
@@ -1044,6 +1155,8 @@ impl App {
         let title = if tab.title.is_empty() { "New tab" } else { &tab.title };
         self.factory.window.set_title(&format!("{title} - Ferrium"));
 
+        let blocker = &self.factory.blocker;
+        let web_page = tab.lasting_url().filter(|url| url.starts_with("http") && blocker.is_enabled());
         let state = ShellState {
             tabs: self
                 .tabs
@@ -1055,7 +1168,9 @@ impl App {
             url: Some(tab.address()).filter(|url| *url != START).unwrap_or_default(),
             can_go_back: tab.webview().can_go_back()?,
             can_go_forward: tab.webview().can_go_forward()?,
-            bookmarked: tab.lasting_url().map(|url| self.bookmarks.contains(url)),
+            bookmarked: tab.lasting_url().map(|url| self.bookmarks.contains(&url)),
+            blocking: web_page.map(|url| blocker.is_active_on(&url)),
+            blocking_enabled: blocker.is_enabled(),
             panel: self.panel,
         };
         self.call_shell("render", &state)
@@ -1131,6 +1246,7 @@ fn main() {
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         let Some(browser) = &mut app else { return };
+        *control_flow = ControlFlow::WaitUntil(browser.update_blocker());
         let keep_running = match event {
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => Ok(false),
             // On macOS, quitting from the menu ends the loop without closing the window.

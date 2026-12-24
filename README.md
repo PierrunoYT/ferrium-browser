@@ -39,10 +39,12 @@ Ferrium is one of the open-source desktop apps from [Pierruno](https://pierruno.
 - **One box for addresses and searches.** Type an address to open it, or anything else to search
   DuckDuckGo. Local servers such as `localhost:3000` and files such as `C:\page.html` or
   `/home/me/page.html` work too.
-- **Bookmarks.** The star in the address bar keeps a page. Your bookmarks are on the start page and in a list
-  that you can search.
+- **Bookmarks.** The star in the address bar keeps a page. Your bookmarks are in a list that you can search,
+  and those of websites are on the start page too.
 - **History.** Ferrium keeps the pages you visit, on your computer only, and suggests them while you type an
   address. You can search the history, remove single pages or clear it.
+- **Ad blocking.** Ferrium blocks ads with [EasyList](https://easylist.to/). The shield in the address bar
+  allows them on a site.
 - **A start page of its own.** New tabs open a simple page with a search box, without loading a website.
 - **Sign-in popups that work.** Popups open as tabs and stay connected to the page that opened them.
   Popups you did not click for are blocked.
@@ -52,7 +54,7 @@ Ferrium is one of the open-source desktop apps from [Pierruno](https://pierruno.
 - **Light or dark.** The toolbar follows the system setting.
 - **Small.** The download is under 3 MB, because Ferrium uses the web engine of the system.
 
-Ad blocking is not included yet, and websites cannot get your location on macOS.
+Websites cannot get your location on macOS yet.
 
 ## Requirements
 
@@ -60,7 +62,7 @@ Ad blocking is not included yet, and websites cannot get your location on macOS.
   [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Windows 11 includes it,
   and the installer adds it if it is missing.
 - **macOS:** macOS 12 or later, on Apple silicon or Intel. Tested on macOS 27.
-- **Linux:** WebKitGTK 4.1, on X11 or Wayland. Tested on Debian 13.
+- **Linux:** WebKitGTK 4.1 and `curl`, on X11 or Wayland. Tested on Debian 13.
 
 ## Install
 
@@ -156,7 +158,8 @@ Uninstalling Ferrium keeps them. To erase them, close Ferrium and delete them.
 | Linux | `$XDG_DATA_HOME/ferrium`, or `~/.local/share/ferrium` if `XDG_DATA_HOME` is not set |
 
 Searches use DuckDuckGo. The start page contacts nobody until you search. On Windows, SmartScreen, a Microsoft service, checks
-sites and downloads for known threats.
+sites and downloads for known threats. While ad blocking is on, Ferrium downloads EasyList from easylist.to
+every four days. The menu button next to the address bar leads to the switch that turns it off.
 
 ## Development
 
@@ -175,9 +178,10 @@ cargo test
 | `src/session.rs` | Keeping the open tabs for the next start |
 | `src/bookmarks.rs` | Bookmarks |
 | `src/history.rs` | Visited pages, and suggestions for the address bar |
+| `src/blocker.rs` | Ad blocking: settings and the list of ads |
 | `src/profile.rs` | What the files in the browser profile share |
 | `src/start.rs` | Building the start page |
-| `src/shell.html` | Tab strip, toolbar, suggestions, bookmarks and history |
+| `src/shell.html` | Tab strip, toolbar, suggestions and lists |
 | `src/start.html` | Start page |
 | `build.rs` | Turning `assets/logo.svg` into the app icon |
 | `installer/` | Windows installer, macOS disk image and Debian package |

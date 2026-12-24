@@ -13,7 +13,8 @@ use tao::{
     window::{Icon, Window, WindowBuilder},
 };
 use webview2_com::{
-    AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler,
+    AcceleratorKeyPressedEventHandler, CallDevToolsProtocolMethodCompletedHandler,
+    ContainsFullScreenElementChangedEventHandler,
     FocusChangedEventHandler, HistoryChangedEventHandler, Microsoft::Web::WebView2::Win32::*,
     NavigationCompletedEventHandler, NavigationStartingEventHandler, NewWindowRequestedEventHandler,
     ProcessFailedEventHandler, SourceChangedEventHandler, WindowCloseRequestedEventHandler,
@@ -33,9 +34,10 @@ use wry::{WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
 
 use super::{
     bounds::{page_bounds, shell_bounds},
+    requests,
     shortcuts::{Key, Modifiers, shortcut},
 };
-use crate::{TabId, UserEvent};
+use crate::{TabId, UserEvent, blocker::Blocker};
 
 pub const START_HINT: &str =
     "It needs the Microsoft Edge WebView2 Runtime, which is included in Windows 11.";
@@ -228,8 +230,10 @@ pub fn attach_tab(
     tab: &WebView,
     id: TabId,
     proxy: &EventLoopProxy<UserEvent>,
+    blocker: &Rc<Blocker>,
 ) -> wry::Result<Hooks> {
     let webview = tab.webview();
+    requests::attach(&webview, blocker)?;
     let sender = |event: fn(TabId) -> UserEvent| {
         let proxy = proxy.clone();
         move || {
@@ -338,6 +342,12 @@ pub fn attach_tab(
         )?;
     }
     Ok(Hooks)
+}
+
+pub fn reload_without_cache(tab: &WebView) -> wry::Result<()> {
+    let ignore = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
+    let parameters = w!(r#"{"ignoreCache":true}"#);
+    Ok(unsafe { tab.webview().CallDevToolsProtocolMethod(w!("Page.reload"), parameters, &ignore) }?)
 }
 
 pub fn stop(tab: &WebView) -> wry::Result<()> {

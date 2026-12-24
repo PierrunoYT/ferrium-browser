@@ -17,6 +17,8 @@ Notable changes to Ferrium are listed here. The format follows
   your computer.
 - The address bar suggests visited pages and bookmarks while you type. The arrow keys choose one.
 - Finding text in a page on macOS (⌘F) and Linux (Ctrl+F). Windows had it already.
+- Ad blocking with EasyList. The shield in the address bar allows ads on a site, and "Ad blocking" next to the
+  bookmarks and history turns it off everywhere. Ferrium downloads the list from easylist.to every four days.
 - Ctrl+Shift+T (⇧⌘T on macOS) reopens the tab you closed last, and then the ones before it.
 
 ### Changed

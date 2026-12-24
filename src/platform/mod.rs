@@ -9,6 +9,10 @@
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(windows)]
+mod requests;
+#[cfg(not(windows))]
+mod rules;
 #[cfg(not(target_os = "macos"))]
 mod shortcuts;
 #[cfg(windows)]
@@ -18,6 +22,10 @@ mod windows;
 pub use linux::*;
 #[cfg(target_os = "macos")]
 pub use macos::*;
+#[cfg(windows)]
+pub use requests::{Filter, PreparedList, curl, install_list, prepare_list};
+#[cfg(not(windows))]
+pub use rules::{PreparedList, curl, prepare_list};
 #[cfg(windows)]
 pub use windows::*;
 

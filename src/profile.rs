@@ -4,17 +4,37 @@
 
 //! What the files that Ferrium keeps in the browser profile have in common.
 
-use std::{fs, io, path::Path};
+use std::{
+    fs::{self, File},
+    io,
+    path::{Path, PathBuf},
+};
+
+/// Keeps other running Ferriums from changing the file until the result is dropped. Take it before reading
+/// what is about to be changed.
+pub fn lock(path: &Path) -> io::Result<File> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let lock = File::create(with_suffix(path, ".lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
 
 /// Writes the whole file. The old one stays intact if Ferrium stops halfway.
 pub fn replace_file(path: &Path, content: &[u8]) -> io::Result<()> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
-    let mut new = path.as_os_str().to_owned();
-    new.push(".new");
+    let new = with_suffix(path, ".new");
     fs::write(&new, content)?;
     fs::rename(new, path)
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut path = path.as_os_str().to_owned();
+    path.push(suffix);
+    path.into()
 }
 
 /// Finds pages by words from their title or address, in any order.

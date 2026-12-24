@@ -31,6 +31,7 @@ end the process yourself.
 |`src/session.rs`|Keeping the open tabs for the next start|
 |`src/bookmarks.rs`|Bookmarks|
 |`src/history.rs`|Visited pages, and suggestions for the address bar|
+|`src/blocker.rs`|Ad blocking: settings and the list of ads|
 |`src/profile.rs`|What the files in the browser profile share|
 |`src/start.rs`|Building the start page|
 | `src/shell.html` | Tab strip and toolbar |
@@ -61,6 +62,8 @@ that websites cannot reach them. It is in front of the pages and becomes higher 
 - **On Linux, turn the sandbox on before the first page loads.** WebKitGTK leaves it off by default and
   aborts when it is changed later. Never fall back to running without it.
 - **On Linux, a closed page is reported by `destroy`, not `close`.** `wry` destroys the page first.
+- **On Windows, keep the check of each request fast.** Every request of a page waits for it, on the thread
+  that also draws the window. WebKit gets the whole list of ads instead and checks by itself.
 - `SHELL_HEIGHT` in `main.rs` must equal the heights of `#strip` and `#bar` in `shell.html` together.
 
 ## Testing the app

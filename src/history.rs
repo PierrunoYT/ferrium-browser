@@ -13,11 +13,11 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use url::Url;
 
 use crate::{
+    address::without_password,
     bookmarks::Bookmark,
-    profile::{Search, replace_file},
+    profile::{Search, lock, replace_file},
 };
 
 const MAX_PAGES: usize = 10_000;
@@ -45,31 +45,37 @@ pub struct History {
 impl History {
     pub fn open(folder: &Path) -> Self {
         let path = folder.join("history.jsonl");
-        let (mut pages, untidy) = read(&path).unwrap_or_else(|error| {
+        let tidy = || {
+            let _lock = lock(&path)?;
+            let (pages, untidy) = read(&path)?;
+            if untidy {
+                write(&path, &pages)?;
+            }
+            Ok(pages)
+        };
+        let pages = tidy().unwrap_or_else(|error: io::Error| {
             eprintln!("ferrium: cannot read the history: {error}");
-            Default::default()
+            Vec::new()
         });
-        pages.drain(..pages.len().saturating_sub(MAX_PAGES));
-        if untidy
-            && let Err(error) = write(&path, &pages)
-        {
-            eprintln!("ferrium: cannot tidy the history: {error}");
-        }
         Self { path, pages }
+    }
+
+    pub fn contains(&self, url: &str) -> bool {
+        self.pages.iter().any(|page| page.url == *without_password(url))
     }
 
     pub fn visit(&mut self, url: &str, title: &str) -> io::Result<()> {
         let url = without_password(url);
-        let index = self.pages.iter().rposition(|page| page.url == url);
-        let visits = index.map_or(0, |index| self.pages.remove(index).visits);
-        self.add(VisitedPage { url, title: title.to_owned(), time: now(), visits: visits.saturating_add(1) })
+        let index = self.pages.iter().rposition(|page| page.url == *url);
+        let visits = index.map_or(0, |index| self.pages.remove(index).visits).saturating_add(1);
+        self.add(VisitedPage { url: url.into(), title: title.to_owned(), time: now(), visits })
     }
 
     /// Corrects the title of a page that was visited just now.
     pub fn set_title(&mut self, url: &str, title: &str) -> io::Result<()> {
         let url = without_password(url);
         let recent = now().saturating_sub(TITLE_SECONDS);
-        let index = self.pages.iter().rposition(|page| page.url == url).filter(|index| {
+        let index = self.pages.iter().rposition(|page| page.url == *url).filter(|index| {
             let page = &self.pages[*index];
             page.time >= recent && page.title != title
         });
@@ -82,10 +88,12 @@ impl History {
         let mut line = serde_json::to_vec(&page)?;
         line.push(b'\n');
         self.pages.push(page);
+        let _lock = lock(&self.path)?;
         OpenOptions::new().create(true).append(true).open(&self.path)?.write_all(&line)
     }
 
     pub fn remove(&mut self, url: &str) -> io::Result<()> {
+        let _lock = lock(&self.path)?;
         // Another running Ferrium may have added pages.
         let (mut pages, _) = read(&self.path)?;
         pages.retain(|page| page.url != url);
@@ -95,6 +103,7 @@ impl History {
     }
 
     pub fn clear(&mut self) -> io::Result<()> {
+        let _lock = lock(&self.path)?;
         write(&self.path, &[])?;
         self.pages.clear();
         Ok(())
@@ -139,39 +148,31 @@ fn short(url: &str) -> &str {
     url.strip_prefix("www.").unwrap_or(url)
 }
 
-fn without_password(url: &str) -> String {
-    match Url::parse(url) {
-        Ok(mut parsed) if !parsed.username().is_empty() || parsed.password().is_some() => {
-            // Only fails for addresses that cannot have a password.
-            let _ = parsed.set_password(None);
-            let _ = parsed.set_username("");
-            parsed.into()
-        }
-        _ => url.to_owned(),
-    }
-}
-
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs())
 }
 
 /// Returns the pages from the first to the last visit, and whether the file should be written anew.
 fn read(path: &Path) -> io::Result<(Vec<VisitedPage>, bool)> {
-    let text = match fs::read_to_string(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-        text => text?,
+    // Not as text, because an incomplete line may end within a character.
+    let bytes = match fs::read(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+        bytes => bytes?,
     };
     let mut pages = HashMap::new();
     let mut lines = 0;
     // The last line is incomplete if Ferrium was stopped while writing it. The next visit must not go there.
-    let incomplete = !text.is_empty() && !text.ends_with('\n');
-    for page in text.lines().filter_map(|line| serde_json::from_str::<VisitedPage>(line).ok()) {
+    let incomplete = !bytes.is_empty() && !bytes.ends_with(b"\n");
+    let parsed = bytes.split(|byte| *byte == b'\n');
+    for page in parsed.filter_map(|line| serde_json::from_slice::<VisitedPage>(line).ok()) {
         lines += 1;
         pages.insert(page.url.clone(), (lines, page));
     }
     let mut pages: Vec<_> = pages.into_values().collect();
     pages.sort_by_key(|(line, _)| *line);
-    let untidy = incomplete || lines > 2 * pages.len();
+    let excess = pages.len().saturating_sub(MAX_PAGES);
+    let untidy = incomplete || lines > 2 * pages.len() || excess > 0;
+    pages.drain(..excess);
     Ok((pages.into_iter().map(|(_, page)| page).collect(), untidy))
 }
 
@@ -235,7 +236,8 @@ mod tests {
     #[test]
     fn a_visit_after_an_incomplete_line_is_not_lost() {
         let folder = Folder::new("history-line");
-        fs::write(folder.0.join("history.jsonl"), "{\"url\":\"ht").unwrap();
+        // Stops within the two bytes of an "ä".
+        fs::write(folder.0.join("history.jsonl"), b"{\"url\":\"ht\",\"title\":\"\xc3").unwrap();
         History::open(&folder.0).visit("https://a.test/", "First").unwrap();
         History::open(&folder.0).visit("https://b.test/", "Second").unwrap();
         assert_eq!(found(&History::open(&folder.0), ""), ["Second", "First"]);

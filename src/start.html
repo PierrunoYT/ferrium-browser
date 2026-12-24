@@ -45,6 +45,7 @@
     display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 174px)); gap: 8px; justify-content: center;
     width: 100%; max-width: 720px; margin: 32px 0 0; padding: 0; list-style: none;
   }
+  ul:empty { display: none; }
   a {
     display: block; overflow: hidden; padding: 10px 14px; border-radius: 8px; background: var(--field);
     color: inherit; font-size: 14px; text-decoration: none; text-overflow: ellipsis; white-space: nowrap;
@@ -56,5 +57,5 @@
 <form action="https://duckduckgo.com/" role="search">
   <input name="q" aria-label="Search DuckDuckGo" placeholder="Search DuckDuckGo" autocomplete="off" required>
 </form>
-{bookmarks}
+<ul id="bookmarks" aria-label="Bookmarks"></ul>
 </html>

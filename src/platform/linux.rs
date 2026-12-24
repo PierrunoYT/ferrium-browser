@@ -8,15 +8,17 @@ use std::{
     cell::{Cell, RefCell},
     env,
     error::Error,
+    ffi::CString,
     fs,
     path::PathBuf,
     process::Command,
+    ptr::{self, NonNull},
     rc::Rc,
 };
 
 use gtk::{
-    gdk,
-    glib::{self, Propagation, UserDirectory},
+    gdk, gio,
+    glib::{self, Propagation, UserDirectory, translate::ToGlibPtr},
     prelude::*,
 };
 use tao::{
@@ -25,18 +27,21 @@ use tao::{
     window::{Icon, Window, WindowBuilder},
 };
 use webkit2gtk::{
-    FindControllerExt, FindOptions, GeolocationPermissionRequest, LoadEvent, NotificationPermissionRequest, PermissionRequest,
-    PermissionRequestExt, PolicyDecisionExt, PolicyDecisionType, ResponsePolicyDecision,
-    ResponsePolicyDecisionExt, URIResponseExt, UserMediaPermissionRequest,
-    UserMediaPermissionRequestExt, WebContextExt, WebViewExt,
+    FindControllerExt, FindOptions, GeolocationPermissionRequest, LoadEvent,
+    NotificationPermissionRequest, PermissionRequest, PermissionRequestExt, PolicyDecisionExt,
+    PolicyDecisionType, ResponsePolicyDecision, ResponsePolicyDecisionExt, URIResponseExt, UserContentManagerExt, UserMediaPermissionRequest,
+    UserMediaPermissionRequestExt, WebContextExt, WebViewExt, ffi,
 };
 use wry::{
     NewWindowOpener, NewWindowResponse, WebView, WebViewBuilder, WebViewBuilderExtUnix,
     WebViewExtUnix,
 };
 
-use super::shortcuts::{Key, Modifiers, shortcut};
-use crate::{FindQuery, SHELL_HEIGHT, TabId, UserEvent};
+use super::{
+    rules::{PreparedList, RULES_NAME, set_compiled},
+    shortcuts::{Key, Modifiers, shortcut},
+};
+use crate::{FindQuery, SHELL_HEIGHT, TabId, UserEvent, blocker::Blocker};
 
 pub const START_HINT: &str = "It needs WebKitGTK 4.1 and user namespaces. See the README.";
 const ICON: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/icon.rgba"));
@@ -189,12 +194,15 @@ pub fn popup_response(tab: &WebView) -> NewWindowResponse {
 
 /// GTK sizes the webviews itself, given the height of the toolbar.
 pub fn layout(
-    _window: &Window,
+    window: &Window,
     shell: &WebView,
     page: &WebView,
     shell_visible: bool,
     shell_height: Option<f64>,
 ) -> wry::Result<()> {
+    // GTK would enlarge a window that is too small for this.
+    let window_height = window.inner_size().to_logical::<f64>(window.scale_factor()).height;
+    let shell_height = shell_height.map(|height| height.min(window_height));
     if let Some(container) = shell.webview().parent() {
         container.set_visible(shell_visible);
         container.set_valign(if shell_height.is_some() { gtk::Align::Start } else { gtk::Align::Fill });
@@ -229,6 +237,7 @@ pub fn attach_tab(
     tab: &WebView,
     id: TabId,
     proxy: &EventLoopProxy<UserEvent>,
+    blocker: &Rc<Blocker>,
 ) -> wry::Result<Hooks> {
     let webview = tab.webview();
     let sender = |event: fn(TabId) -> UserEvent| {
@@ -249,7 +258,13 @@ pub fn attach_tab(
     let host = Rc::new(RefCell::new(None));
     let committed = host.clone();
     let events = proxy.clone();
+    let blocker = blocker.clone();
     webview.connect_load_changed(move |webview, event| {
+        if matches!(event, LoadEvent::Started | LoadEvent::Redirected)
+            && let Some(url) = webview.uri()
+        {
+            set_filter(webview, &blocker, &url);
+        }
         if event == LoadEvent::Committed
             && let Some(url) = webview.uri()
         {
@@ -318,13 +333,106 @@ pub fn attach_tab(
     Ok(Hooks)
 }
 
+/// A compiled list of ads. The bindings leave it out.
+pub struct Filter(NonNull<ffi::WebKitUserContentFilter>);
+
+impl Drop for Filter {
+    fn drop(&mut self) {
+        unsafe { ffi::webkit_user_content_filter_unref(self.0.as_ptr()) };
+    }
+}
+
+/// What to do when WebKitGTK has loaded or compiled the list.
+struct Installation {
+    blocker: Rc<Blocker>,
+    /// Missing for a list that was compiled before.
+    version: Option<String>,
+    proxy: EventLoopProxy<UserEvent>,
+}
+
+/// Sends `UserEvent::FilterChanged` when it is done.
+pub fn install_list(blocker: &Rc<Blocker>, list: PreparedList, proxy: &EventLoopProxy<UserEvent>) {
+    let Some(folder) = data_dir().map(|folder| folder.join("filters")) else { return };
+    let name = CString::new(RULES_NAME).expect("the name has no zero byte");
+    let (version, json) = match list {
+        PreparedList::Compiled => (None, None),
+        PreparedList::New { version, json } => (Some(version), Some(glib::Bytes::from_owned(json))),
+    };
+    let installation = Installation { blocker: blocker.clone(), version, proxy: proxy.clone() };
+    let data = Box::into_raw(Box::new(installation)).cast();
+    let (name, cancel) = (name.as_ptr(), ptr::null_mut());
+    unsafe {
+        let store = ffi::webkit_user_content_filter_store_new(folder.to_glib_none().0);
+        if let Some(json) = json {
+            let json = json.to_glib_none().0;
+            ffi::webkit_user_content_filter_store_save(store, name, json, cancel, Some(installed), data);
+        } else {
+            ffi::webkit_user_content_filter_store_load(store, name, cancel, Some(installed), data);
+        }
+        // Loading and compiling hold the store themselves.
+        glib::gobject_ffi::g_object_unref(store.cast());
+    }
+}
+
+unsafe extern "C" fn installed(
+    store: *mut glib::gobject_ffi::GObject,
+    result: *mut gio::ffi::GAsyncResult,
+    data: glib::ffi::gpointer,
+) {
+    let mut error = ptr::null_mut();
+    let (Installation { blocker, version, proxy }, filter) = unsafe {
+        let installation = *Box::from_raw(data.cast::<Installation>());
+        let finish = if installation.version.is_some() {
+            ffi::webkit_user_content_filter_store_save_finish
+        } else {
+            ffi::webkit_user_content_filter_store_load_finish
+        };
+        (installation, finish(store.cast(), result, &mut error))
+    };
+    if let Some(filter) = NonNull::new(filter) {
+        if version.is_some() {
+            set_compiled(version.as_deref());
+        }
+        *blocker.filter.borrow_mut() = Some(Filter(filter));
+    } else {
+        let error: glib::Error = unsafe { glib::translate::from_glib_full(error) };
+        eprintln!("ferrium: WebKitGTK cannot use the list of ads: {error}");
+        if version.is_none() {
+            // The compiled list is gone or damaged, so make a new one.
+            set_compiled(None);
+            blocker.reload_list();
+        }
+    }
+    let _ = proxy.send_event(UserEvent::FilterChanged);
+}
+
+/// Blocks ads from now on, if that is wanted on this page.
+pub fn apply_filter(tab: &WebView, blocker: &Blocker, page: &str) {
+    set_filter(&tab.webview(), blocker, page);
+}
+
+fn set_filter(webview: &webkit2gtk::WebView, blocker: &Blocker, page: &str) {
+    let Some(manager) = webview.user_content_manager() else { return };
+    manager.remove_all_filters();
+    if let Some(Filter(filter)) = &*blocker.filter.borrow()
+        && blocker.is_active_on(page)
+    {
+        unsafe {
+            ffi::webkit_user_content_manager_add_filter(manager.to_glib_none().0, filter.as_ptr());
+        }
+    }
+}
+
 /// The answer arrives as `UserEvent::Found`.
 pub fn find(tab: &WebView, _id: TabId, _proxy: &EventLoopProxy<UserEvent>, query: &FindQuery) {
     let Some(finder) = tab.webview().find_controller() else { return };
-    if query.again && finder.search_text().is_some_and(|text| text == query.text) {
+    if query.text.is_empty() {
+        finder.search_finish();
+    } else if query.again && finder.search_text().is_some_and(|text| text == query.text) {
         if query.backwards { finder.search_previous() } else { finder.search_next() }
     } else {
-        let options = FindOptions::CASE_INSENSITIVE | FindOptions::WRAP_AROUND;
+        let mut options = FindOptions::CASE_INSENSITIVE | FindOptions::WRAP_AROUND;
+        options.set(FindOptions::BACKWARDS, query.backwards);
         finder.search(&query.text, options.bits(), MAX_MATCHES);
     }
 }
@@ -391,6 +499,11 @@ fn ask_permission(
 
 pub fn is_loading(tab: &WebView) -> bool {
     tab.webview().is_loading()
+}
+
+pub fn reload_without_cache(tab: &WebView) -> wry::Result<()> {
+    tab.webview().reload_bypass_cache();
+    Ok(())
 }
 
 pub fn stop(tab: &WebView) -> wry::Result<()> {

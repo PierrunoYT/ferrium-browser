@@ -20,7 +20,7 @@ use muda::{
     accelerator::{Accelerator, Code, Key, KeyAccelerator, Modifiers},
 };
 use objc2::{
-    DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
     rc::Retained,
     runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject, Sel},
 };
@@ -33,7 +33,10 @@ use objc2_foundation::{
     NSPoint, NSRect, NSSize, NSString, NSURL, NSURLErrorCancelled, NSURLErrorDomain,
     NSURLErrorFailingURLErrorKey, NSURLRequest, ns_string,
 };
-use objc2_web_kit::{WKFindConfiguration, WKFindResult, WKFrameInfo, WKNavigation, WKNavigationDelegate, WKUIDelegate, WKWebView};
+use objc2_web_kit::{
+    WKContentRuleList, WKContentRuleListStore, WKFindConfiguration, WKFindResult, WKFrameInfo,
+    WKNavigation, WKNavigationDelegate, WKUIDelegate, WKWebView,
+};
 use tao::{
     event_loop::{EventLoop, EventLoopProxy},
     window::{Window, WindowBuilder},
@@ -43,8 +46,11 @@ use wry::{
     WebViewBuilderExtMacos, WebViewExtMacOS,
 };
 
-use super::bounds::{page_bounds, shell_bounds};
-use crate::{Command, FindQuery, Panel, TabId, UserEvent};
+use super::{
+    bounds::{page_bounds, shell_bounds},
+    rules::{PreparedList, RULES_NAME, set_compiled},
+};
+use crate::{Command, FindQuery, Panel, TabId, UserEvent, blocker::Blocker};
 
 pub const START_HINT: &str = "It needs macOS 12 or later.";
 /// Without the Safari part, many sites call the browser unsupported.
@@ -312,6 +318,7 @@ pub fn attach_tab(
     tab: &WebView,
     id: TabId,
     proxy: &EventLoopProxy<UserEvent>,
+    blocker: &Rc<Blocker>,
 ) -> wry::Result<Hooks> {
     let mtm = MainThreadMarker::new().ok_or(wry::Error::NotMainThread)?;
     let webview: Retained<WKWebView> = Retained::into_super(tab.webview());
@@ -320,7 +327,8 @@ pub fn attach_tab(
         webview.configuration().preferences().setJavaScriptCanOpenWindowsAutomatically(false);
 
         let navigation = webview.navigationDelegate().expect("wry sets a navigation delegate");
-        let navigation = NavigationDelegate::new(mtm, navigation, id, proxy.clone());
+        let navigation =
+            NavigationDelegate::new(mtm, navigation, id, proxy.clone(), blocker.clone());
         webview.setNavigationDelegate(Some(ProtocolObject::from_ref(&*navigation)));
         let ui = webview.UIDelegate().expect("wry sets a UI delegate");
         let ui = UiDelegate::new(mtm, ui, id, proxy.clone());
@@ -334,14 +342,85 @@ pub fn is_loading(tab: &WebView) -> bool {
     unsafe { tab.webview().isLoading() }
 }
 
+pub fn reload_without_cache(tab: &WebView) -> wry::Result<()> {
+    unsafe { tab.webview().reloadFromOrigin() };
+    Ok(())
+}
+
 pub fn stop(tab: &WebView) -> wry::Result<()> {
     unsafe { tab.webview().stopLoading() };
     Ok(())
 }
 
+/// A compiled list of ads.
+pub type Filter = Retained<WKContentRuleList>;
+
+/// Sends `UserEvent::FilterChanged` when it is done.
+pub fn install_list(blocker: &Rc<Blocker>, list: PreparedList, proxy: &EventLoopProxy<UserEvent>) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let Some(store) = (unsafe { WKContentRuleListStore::defaultStore(mtm) }) else { return };
+    let (version, json) = match list {
+        PreparedList::Compiled => (None, None),
+        PreparedList::New { version, json } => (Some(version), Some(NSString::from_str(&json))),
+    };
+    let (blocker, proxy) = (blocker.clone(), proxy.clone());
+    let installed = RcBlock::new(move |filter: *mut WKContentRuleList, error: *mut NSError| {
+        if let Some(filter) = unsafe { Retained::retain(filter) } {
+            if version.is_some() {
+                set_compiled(version.as_deref());
+            }
+            *blocker.filter.borrow_mut() = Some(filter);
+        } else {
+            let reason = unsafe { error.as_ref() }.map(|error| error.localizedDescription().to_string());
+            eprintln!("ferrium: WebKit cannot use the list of ads: {}", reason.unwrap_or_default());
+            if version.is_none() {
+                // The compiled list is gone or damaged, so make a new one.
+                set_compiled(None);
+                blocker.reload_list();
+            }
+        }
+        let _ = proxy.send_event(UserEvent::FilterChanged);
+    });
+    let name = NSString::from_str(RULES_NAME);
+    unsafe {
+        if json.is_some() {
+            store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
+                Some(&name),
+                json.as_deref(),
+                Some(&installed),
+            );
+        } else {
+            store.lookUpContentRuleListForIdentifier_completionHandler(Some(&name), Some(&installed));
+        }
+    }
+}
+
+/// Blocks ads from now on, if that is wanted on this page.
+pub fn apply_filter(tab: &WebView, blocker: &Blocker, page: &str) {
+    set_filter(&tab.webview(), blocker, page);
+}
+
+fn set_filter_for_next_page(webview: &WKWebView, blocker: &Blocker) {
+    if let Some(url) = unsafe { webview.URL() }.and_then(|url| url.absoluteString()) {
+        set_filter(webview, blocker, &url.to_string());
+    }
+}
+
+fn set_filter(webview: &WKWebView, blocker: &Blocker, page: &str) {
+    unsafe {
+        let content = webview.configuration().userContentController();
+        content.removeAllContentRuleLists();
+        if let Some(filter) = &*blocker.filter.borrow()
+            && blocker.is_active_on(page)
+        {
+            content.addContentRuleList(filter);
+        }
+    }
+}
+
 /// The answer arrives as `UserEvent::Found`. WebKit selects the match.
 pub fn find(tab: &WebView, id: TabId, proxy: &EventLoopProxy<UserEvent>, query: &FindQuery) {
-    let Some(mtm) = MainThreadMarker::new() else { return };
+    let Some(mtm) = MainThreadMarker::new().filter(|_| !query.text.is_empty()) else { return };
     let webview = tab.webview();
     let proxy = proxy.clone();
     let found = RcBlock::new(move |result: NonNull<WKFindResult>| {
@@ -525,11 +604,12 @@ struct NavigationDelegateIvars {
     inner: Retained<ProtocolObject<dyn WKNavigationDelegate>>,
     id: TabId,
     proxy: EventLoopProxy<UserEvent>,
+    blocker: Rc<Blocker>,
 }
 
 define_class!(
-    /// Reports which page is on screen, and shows an error when one fails, which WebKit leaves blank.
-    /// The rest goes to wry's delegate.
+    /// Reports which page is on screen, blocks its ads, and shows an error when one fails, which WebKit
+    /// leaves blank. The rest goes to wry's delegate.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[ivars = NavigationDelegateIvars]
@@ -551,9 +631,23 @@ define_class!(
     }
 
     unsafe impl WKNavigationDelegate for NavigationDelegate {
+        #[unsafe(method(webView:didStartProvisionalNavigation:))]
+        fn started(&self, webview: &WKWebView, navigation: Option<&WKNavigation>) {
+            let NavigationDelegateIvars { inner, blocker, .. } = self.ivars();
+            if inner.respondsToSelector(sel!(webView:didStartProvisionalNavigation:)) {
+                unsafe { inner.webView_didStartProvisionalNavigation(webview, navigation) };
+            }
+            set_filter_for_next_page(webview, blocker);
+        }
+
+        #[unsafe(method(webView:didReceiveServerRedirectForProvisionalNavigation:))]
+        fn redirected(&self, webview: &WKWebView, _navigation: Option<&WKNavigation>) {
+            set_filter_for_next_page(webview, &self.ivars().blocker);
+        }
+
         #[unsafe(method(webView:didCommitNavigation:))]
         fn committed(&self, webview: &WKWebView, navigation: Option<&WKNavigation>) {
-            let NavigationDelegateIvars { inner, id, proxy } = self.ivars();
+            let NavigationDelegateIvars { inner, id, proxy, .. } = self.ivars();
             unsafe { inner.webView_didCommitNavigation(webview, navigation) };
             if let Some(url) = unsafe { webview.URL() }.and_then(|url| url.absoluteString()) {
                 let _ = proxy.send_event(UserEvent::Committed(*id, url.to_string()));
@@ -595,8 +689,10 @@ impl NavigationDelegate {
         inner: Retained<ProtocolObject<dyn WKNavigationDelegate>>,
         id: TabId,
         proxy: EventLoopProxy<UserEvent>,
+        blocker: Rc<Blocker>,
     ) -> Retained<Self> {
-        let delegate = Self::alloc(mtm).set_ivars(NavigationDelegateIvars { inner, id, proxy });
+        let delegate =
+            Self::alloc(mtm).set_ivars(NavigationDelegateIvars { inner, id, proxy, blocker });
         unsafe { msg_send![super(delegate), init] }
     }
 }

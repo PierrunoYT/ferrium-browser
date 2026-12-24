@@ -86,7 +86,10 @@
   }
   #find span { padding: 0 6px; color: var(--muted); white-space: nowrap; }
   #find button { width: 28px; height: 28px; border-radius: 14px; }
-  #star { width: 28px; height: 28px; margin-right: 4px; border-radius: 14px; }
+  #star, #shield { width: 28px; height: 28px; border-radius: 14px; }
+  #star { margin-right: 4px; }
+  #shield[aria-pressed=false] { color: var(--muted); }
+  #shield[aria-pressed=true] path + path { display: none; }
   #star[aria-pressed=true] { color: var(--accent); }
   #star[aria-pressed=true] svg { fill: currentColor; }
 
@@ -104,7 +107,7 @@
   #panel header div { flex: 1; display: flex; gap: 4px; }
   #panel header div button { width: auto; padding: 0 12px; color: var(--muted); font-size: 18px; font-weight: 600; }
   #panel header div button[aria-pressed=true] { color: var(--text); }
-  #clear { width: auto; padding: 0 12px; }
+  #clear, #enable { width: auto; padding: 0 12px; }
   #search {
     width: 260px; height: 32px; padding: 0 14px; border: 0; border-radius: 16px; outline: 0;
     background: var(--field); color: inherit; font: inherit; -webkit-user-select: text; user-select: text;
@@ -133,6 +136,7 @@
   <form id="field">
     <span id="insecure" hidden>Not secure</span>
     <input id="address" role="combobox" aria-label="Address" aria-controls="suggestions" aria-expanded="false" aria-autocomplete="list" placeholder="Search or enter address" autocomplete="off" spellcheck="false">
+    <button id="shield" type="button" aria-label="Block ads on this site" hidden><svg viewBox="0 0 16 16"><path d="M8 1.500 13.500 3.500v4c0 3.500-2.300 5.800-5.500 7-3.200-1.200-5.500-3.500-5.500-7v-4z"/><path d="M2 2l12 12"/></svg></button>
     <button id="star" type="button" aria-label="Bookmark" hidden><svg viewBox="0 0 16 16"><path d="m8 1.800 1.900 3.900 4.300.6-3.100 3 .7 4.300L8 11.600l-3.800 2 .7-4.300-3.100-3 4.300-.6z"/></svg></button>
   </form>
   <form id="find" role="search" hidden>
@@ -151,8 +155,10 @@
     <div>
       <button id="bookmarks">Bookmarks</button>
       <button id="history">History</button>
+      <button id="adBlocking">Ad blocking</button>
     </div>
     <button id="clear">Clear history</button>
+    <button id="enable"></button>
     <input id="search" type="search" aria-label="Search" placeholder="Search" autocomplete="off" spellcheck="false">
     <button id="close" aria-label="Close" title="Close (Esc)"><svg viewBox="0 0 16 16"><path d="m3 3 10 10M13 3 3 13"/></svg></button>
   </header>
@@ -170,6 +176,7 @@
   const panels = {
     bookmarks: "No bookmarks yet. The star in the address bar adds the page you are on.",
     history: "No visited pages yet.",
+    adBlocking: "Ferrium blocks ads on every site. The shield in the address bar allows them on the site you are on, which then appears here.",
   };
   let state;
 
@@ -207,14 +214,18 @@
     // when the page moves on, so that the field never shows another site's address.
     const typing = state && document.activeElement === address && address.value !== shownUrl()
       && (document.hasFocus() || next.url === state.url);
+    // What was found belongs to the previous page.
+    if (state && state.url !== next.url) { searched = false; $("matches").textContent = ""; }
     state = next;
 
     const open = new Set(next.tabs.map(tab => tab.id));
     for (const [id, tab] of tabs) {
       if (!open.has(id)) { tab.remove(); tabs.delete(id); }
     }
-    for (const { id, title, loading } of next.tabs) {
+    for (const [index, { id, title, loading }] of next.tabs.entries()) {
       const tab = tabs.get(id) ?? createTab(id);
+      const place = $("tabs").children[index];
+      if (place !== tab) $("tabs").insertBefore(tab, place);
       const text = title || "New tab";
       tab.firstChild.textContent = text;
       tab.title = text;
@@ -243,6 +254,13 @@
     star.ariaPressed = String(!!next.bookmarked);
     star.title = hint(next.bookmarked ? "Remove bookmark" : "Bookmark this page", "Ctrl+D", "⌘D");
 
+    const shield = $("shield");
+    shield.hidden = next.blocking === null;
+    shield.ariaPressed = String(!!next.blocking);
+    shield.title = next.blocking ? "Ads are blocked. Click to allow them on this site."
+      : "Ads are allowed on this site. Click to block them.";
+    $("enable").textContent = next.blocking_enabled ? "Turn off" : "Turn on";
+
     if (next.panel !== shownPanel) showPanel(next.panel);
 
     if (switched || (!typing && address.value !== shownUrl())) {
@@ -252,6 +270,7 @@
     }
   };
 
+  let searched = false;
   let shownPanel = null;
   function showPanel(panel) {
     shownPanel = panel;
@@ -261,6 +280,7 @@
     $("search").value = "";
     for (const name in panels) $(name).ariaPressed = String(name === panel);
     $("clear").hidden = panel !== "history";
+    $("enable").hidden = panel !== "adBlocking";
     askToClear(false);
     if (panel) $("search").focus();
   }
@@ -282,7 +302,8 @@
     const open = document.createElement("button");
     open.className = "open";
     open.title = url;
-    for (const text of [title || url, time ? `${dates.format(time * 1000)} · ${url}` : url]) {
+    const lines = [title || url, time ? `${dates.format(time * 1000)} · ${url}` : url];
+    for (const text of new Set(lines)) {
       const line = document.createElement("span");
       line.textContent = text;
       open.append(line);
@@ -306,7 +327,8 @@
   function showEmpty() {
     const empty = $("empty");
     empty.hidden = $("items").firstChild !== null;
-    empty.textContent = $("search").value.trim() ? "Nothing found." : panels[shownPanel];
+    empty.textContent = $("search").value.trim() ? "Nothing found."
+      : shownPanel === "adBlocking" && !state.blocking_enabled ? "Ad blocking is turned off." : panels[shownPanel];
   }
 
   window.showItems = items => {
@@ -319,6 +341,7 @@
   window.refreshPanel = () => { if (shownPanel) send("searchPanel", $("search").value); };
 
   const suggestions = $("suggestions");
+  const chosenSuggestion = () => [...suggestions.children].find(item => item.ariaSelected === "true");
   // What the user typed, which choosing a suggestion with the arrow keys replaces for the time being.
   let typed = "";
   function showSuggestions(pages) {
@@ -355,9 +378,9 @@
     else address.setAttribute("aria-activedescendant", items[next].id);
   }
 
-  window.suggest = pages => {
+  window.suggest = ({ input, pages }) => {
     // The answer may arrive after the user has moved on.
-    if (document.activeElement === address && document.hasFocus() && address.value === typed) showSuggestions(pages);
+    if (document.activeElement === address && document.hasFocus() && address.value === input) showSuggestions(pages);
   };
 
   window.showFind = () => {
@@ -369,9 +392,10 @@
   let stepping = false;
   function find(backwards, again) {
     const text = $("needle").value;
-    stepping = again;
-    if (!again) $("matches").textContent = "";
-    if (text) send("find", { text, backwards, again });
+    stepping = again && searched;
+    searched = true;
+    if (!stepping) $("matches").textContent = "";
+    send("find", { text, backwards, again: stepping });
   }
   window.findAgain = backwards => {
     if ($("find").hidden) send("showFind"); else find(backwards, true);
@@ -401,7 +425,7 @@
   $("new").title = hint("New tab", "Ctrl+T", "⌘T");
   $("back").title = hint("Back", "Alt+Left", "⌘[");
   $("forward").title = hint("Forward", "Alt+Right", "⌘]");
-  $("lists").title = "Bookmarks and history";
+  $("lists").title = "Bookmarks, history and ad blocking";
   $("bookmarks").title = hint("Bookmarks", "Ctrl+Shift+O", "⌥⌘B");
   $("history").title = hint("History", "Ctrl+H", "⌘Y");
 
@@ -422,6 +446,8 @@
   $("forward").onclick = () => send("forward");
   $("reload").onclick = event => send(event.currentTarget.dataset.command);
   $("star").onclick = () => send("toggleBookmark");
+  $("shield").onclick = () => send("toggleBlocking");
+  $("enable").onclick = () => { send("enableBlocking", !state.blocking_enabled); window.refreshPanel(); };
   $("lists").onclick = () => send("togglePanel", shownPanel ?? "bookmarks");
   for (const name in panels) $(name).onclick = () => { if (name !== shownPanel) send("togglePanel", name); };
   $("close").onclick = () => send("hidePanel");
@@ -432,7 +458,11 @@
     if (address.value.trim()) { send("navigate", address.value); address.blur(); }
   };
   address.oninput = () => { typed = address.value; send("suggest", typed); };
-  address.onblur = () => showSuggestions([]);
+  address.onblur = () => {
+    // The page on screen must not keep the address of a suggestion that the user did not open.
+    if (chosenSuggestion()) address.value = typed;
+    showSuggestions([]);
+  };
   address.onkeydown = event => {
     if (event.key === "Escape") {
       showSuggestions([]);
@@ -452,7 +482,7 @@
   };
   $("tabs").onwheel = event => { $("tabs").scrollLeft += event.deltaY; };
   $("tabs").onkeydown = event => {
-    const all = [...tabs.values()];
+    const all = [...$("tabs").children];
     const index = all.indexOf(event.target);
     if (index < 0) return;
     const next = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: -1 }[event.key];

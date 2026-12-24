@@ -44,7 +44,7 @@ Version: $version
 Architecture: $architecture
 Maintainer: PierrunoYT <pierrebruno@hotmail.ch>
 Installed-Size: $(du -sk "$package/usr" | cut -f1)
-Depends: $depends, bubblewrap, xdg-dbus-proxy
+Depends: $depends, bubblewrap, curl, xdg-dbus-proxy
 Recommends: gstreamer1.0-plugins-good, gstreamer1.0-libav
 Suggests: geoclue-2.0
 Section: web

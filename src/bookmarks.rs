@@ -11,7 +11,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::profile::replace_file;
+use crate::profile::{lock, replace_file};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Bookmark {
@@ -58,6 +58,7 @@ impl Bookmarks {
     /// Starts from the file, which another running Ferrium may have changed. Fails if it is damaged, rather
     /// than replacing bookmarks that could still be saved by hand.
     fn change(&mut self, change: impl FnOnce(&mut Vec<Bookmark>)) -> io::Result<()> {
+        let _lock = lock(&self.path)?;
         let mut list = read(&self.path)?;
         change(&mut list);
         replace_file(&self.path, &serde_json::to_vec_pretty(&list)?)?;

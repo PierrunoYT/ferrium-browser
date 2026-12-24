@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Additional permission under GPLv3 section 7: see LICENSE-EXCEPTION.md.
 
-use std::net::Ipv4Addr;
+use std::{borrow::Cow, net::Ipv4Addr};
 
 use url::{Host, Position, Url};
 
@@ -45,6 +45,19 @@ fn escape_strictly(url: &Url) -> String {
 /// Whether `resolve` opens this address rather than searching for it.
 pub fn is_address(input: &str) -> bool {
     explicit_url(input).is_some()
+}
+
+/// Leaves out the user name and password, which do not belong in a file.
+pub fn without_password(url: &str) -> Cow<'_, str> {
+    match Url::parse(url) {
+        Ok(mut parsed) if !parsed.username().is_empty() || parsed.password().is_some() => {
+            // Only fails for addresses that cannot have a password.
+            let _ = parsed.set_password(None);
+            let _ = parsed.set_username("");
+            String::from(parsed).into()
+        }
+        _ => url.into(),
+    }
 }
 
 /// Whether both addresses belong to the same site. Files and `data:` pages never do.
