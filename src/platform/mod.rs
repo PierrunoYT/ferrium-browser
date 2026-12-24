@@ -25,7 +25,7 @@ pub use macos::*;
 #[cfg(windows)]
 pub use requests::{Filter, PreparedList, curl, install_list, prepare_list};
 #[cfg(not(windows))]
-pub use rules::{PreparedList, curl, prepare_list};
+pub use rules::{Filter, PreparedList, curl, prepare_list};
 #[cfg(windows)]
 pub use windows::*;
 

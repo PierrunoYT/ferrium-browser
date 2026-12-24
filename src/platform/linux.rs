@@ -27,10 +27,12 @@ use tao::{
     window::{Icon, Window, WindowBuilder},
 };
 use webkit2gtk::{
-    FindControllerExt, FindOptions, GeolocationPermissionRequest, LoadEvent,
+    FindControllerExt, FindOptions, GeolocationPermissionRequest, LoadEvent, NavigationPolicyDecision,
+    NavigationPolicyDecisionExt,
     NotificationPermissionRequest, PermissionRequest, PermissionRequestExt, PolicyDecisionExt,
-    PolicyDecisionType, ResponsePolicyDecision, ResponsePolicyDecisionExt, URIResponseExt, UserContentManagerExt, UserMediaPermissionRequest,
-    UserMediaPermissionRequestExt, WebContextExt, WebViewExt, ffi,
+    PolicyDecisionType, ResponsePolicyDecision, ResponsePolicyDecisionExt, URIRequestExt, URIResponseExt,
+    UserContentInjectedFrames, UserContentManagerExt, UserMediaPermissionRequest,
+    UserMediaPermissionRequestExt, UserScript, UserScriptInjectionTime, WebContextExt, WebViewExt, ffi,
 };
 use wry::{
     NewWindowOpener, NewWindowResponse, WebView, WebViewBuilder, WebViewBuilderExtUnix,
@@ -38,7 +40,7 @@ use wry::{
 };
 
 use super::{
-    rules::{PreparedList, RULES_NAME, set_compiled},
+    rules::{Filter, Installation, PreparedList, RULE_SETS, ScriptedHosts, script_for},
     shortcuts::{Key, Modifiers, shortcut},
 };
 use crate::{FindQuery, SHELL_HEIGHT, TabId, UserEvent, blocker::Blocker};
@@ -51,8 +53,7 @@ const MAX_MATCHES: u32 = 1000;
 
 pub type Opener = NewWindowOpener;
 
-/// Nothing has to be kept alive with a tab.
-pub struct Hooks;
+pub type Hooks = ScriptedHosts;
 
 pub fn show_error(message: &str) {
     eprintln!("{message}");
@@ -258,12 +259,14 @@ pub fn attach_tab(
     let host = Rc::new(RefCell::new(None));
     let committed = host.clone();
     let events = proxy.clone();
-    let blocker = blocker.clone();
+    let hosts = ScriptedHosts::default();
+    let (frame_hosts, frame_blocker) = (hosts.clone(), blocker.clone());
+    let (page_hosts, blocker) = (hosts.clone(), blocker.clone());
     webview.connect_load_changed(move |webview, event| {
         if matches!(event, LoadEvent::Started | LoadEvent::Redirected)
             && let Some(url) = webview.uri()
         {
-            set_filter(webview, &blocker, &url);
+            set_filter(webview, &page_hosts, &blocker, &url);
         }
         if event == LoadEvent::Committed
             && let Some(url) = webview.uri()
@@ -312,7 +315,15 @@ pub fn attach_tab(
     });
 
     // WebKitGTK ignores files it cannot show unless told to download them.
-    webview.connect_decide_policy(|_, decision, kind| {
+    webview.connect_decide_policy(move |webview, decision, kind| {
+        if kind == PolicyDecisionType::NavigationAction {
+            let decision = decision.downcast_ref::<NavigationPolicyDecision>();
+            let request = decision.and_then(|decision| decision.navigation_action()?.request());
+            // Also called for the page itself, which starts over with its own script.
+            if let (Some(page), Some(url)) = (webview.uri(), request.and_then(|request| request.uri())) {
+                add_script(webview, &frame_hosts, &frame_blocker, &page, &url);
+            }
+        }
         if kind != PolicyDecisionType::Response {
             return false;
         }
@@ -330,44 +341,44 @@ pub fn attach_tab(
     webview.connect_permission_request(move |webview, request| {
         ask_permission(webview, request, host.borrow().as_deref())
     });
-    Ok(Hooks)
+    Ok(hosts)
 }
 
-/// A compiled list of ads. The bindings leave it out.
-pub struct Filter(NonNull<ffi::WebKitUserContentFilter>);
+/// Compiled rules. The bindings leave them out.
+pub struct RuleSet(NonNull<ffi::WebKitUserContentFilter>);
 
-impl Drop for Filter {
+impl Drop for RuleSet {
     fn drop(&mut self) {
         unsafe { ffi::webkit_user_content_filter_unref(self.0.as_ptr()) };
     }
 }
 
-/// What to do when WebKitGTK has loaded or compiled the list.
-struct Installation {
-    blocker: Rc<Blocker>,
-    /// Missing for a list that was compiled before.
-    version: Option<String>,
-    proxy: EventLoopProxy<UserEvent>,
+/// Where the rules go when WebKitGTK has loaded or compiled them.
+struct Target {
+    installation: Rc<RefCell<Installation>>,
+    compiled: bool,
 }
 
 /// Sends `UserEvent::FilterChanged` when it is done.
 pub fn install_list(blocker: &Rc<Blocker>, list: PreparedList, proxy: &EventLoopProxy<UserEvent>) {
     let Some(folder) = data_dir().map(|folder| folder.join("filters")) else { return };
-    let name = CString::new(RULES_NAME).expect("the name has no zero byte");
-    let (version, json) = match list {
-        PreparedList::Compiled => (None, None),
-        PreparedList::New { version, json } => (Some(version), Some(glib::Bytes::from_owned(json))),
-    };
-    let installation = Installation { blocker: blocker.clone(), version, proxy: proxy.clone() };
-    let data = Box::into_raw(Box::new(installation)).cast();
-    let (name, cancel) = (name.as_ptr(), ptr::null_mut());
+    let (installation, json) = Installation::new(blocker, list, proxy);
+    let compiled = json.is_none();
+    let mut json = json.into_iter().flatten().map(glib::Bytes::from_owned);
+    let cancel = ptr::null_mut();
     unsafe {
         let store = ffi::webkit_user_content_filter_store_new(folder.to_glib_none().0);
-        if let Some(json) = json {
-            let json = json.to_glib_none().0;
-            ffi::webkit_user_content_filter_store_save(store, name, json, cancel, Some(installed), data);
-        } else {
-            ffi::webkit_user_content_filter_store_load(store, name, cancel, Some(installed), data);
+        for (name, _) in RULE_SETS {
+            let name = CString::new(name).expect("the name has no zero byte");
+            let target = Target { installation: installation.clone(), compiled };
+            let data = Box::into_raw(Box::new(target)).cast();
+            let (name, done) = (name.as_ptr(), Some(installed as _));
+            if let Some(json) = json.next() {
+                let json = json.to_glib_none().0;
+                ffi::webkit_user_content_filter_store_save(store, name, json, cancel, done, data);
+            } else {
+                ffi::webkit_user_content_filter_store_load(store, name, cancel, done, data);
+            }
         }
         // Loading and compiling hold the store themselves.
         glib::gobject_ffi::g_object_unref(store.cast());
@@ -380,46 +391,57 @@ unsafe extern "C" fn installed(
     data: glib::ffi::gpointer,
 ) {
     let mut error = ptr::null_mut();
-    let (Installation { blocker, version, proxy }, filter) = unsafe {
-        let installation = *Box::from_raw(data.cast::<Installation>());
-        let finish = if installation.version.is_some() {
-            ffi::webkit_user_content_filter_store_save_finish
-        } else {
+    let (Target { installation, .. }, rules) = unsafe {
+        let target = *Box::from_raw(data.cast::<Target>());
+        let finish = if target.compiled {
             ffi::webkit_user_content_filter_store_load_finish
+        } else {
+            ffi::webkit_user_content_filter_store_save_finish
         };
-        (installation, finish(store.cast(), result, &mut error))
+        (target, finish(store.cast(), result, &mut error))
     };
-    if let Some(filter) = NonNull::new(filter) {
-        if version.is_some() {
-            set_compiled(version.as_deref());
-        }
-        *blocker.filter.borrow_mut() = Some(Filter(filter));
-    } else {
+    let rules = NonNull::new(rules).map(RuleSet).ok_or_else(|| {
         let error: glib::Error = unsafe { glib::translate::from_glib_full(error) };
-        eprintln!("ferrium: WebKitGTK cannot use the list of ads: {error}");
-        if version.is_none() {
-            // The compiled list is gone or damaged, so make a new one.
-            set_compiled(None);
-            blocker.reload_list();
-        }
-    }
-    let _ = proxy.send_event(UserEvent::FilterChanged);
+        error.to_string()
+    });
+    installation.borrow_mut().add(rules);
 }
 
 /// Blocks ads from now on, if that is wanted on this page.
-pub fn apply_filter(tab: &WebView, blocker: &Blocker, page: &str) {
-    set_filter(&tab.webview(), blocker, page);
+pub fn apply_filter(tab: &WebView, hooks: &Hooks, blocker: &Blocker, page: &str) {
+    set_filter(&tab.webview(), hooks, blocker, page);
 }
 
-fn set_filter(webview: &webkit2gtk::WebView, blocker: &Blocker, page: &str) {
+fn set_filter(webview: &webkit2gtk::WebView, hosts: &ScriptedHosts, blocker: &Blocker, page: &str) {
     let Some(manager) = webview.user_content_manager() else { return };
     manager.remove_all_filters();
-    if let Some(Filter(filter)) = &*blocker.filter.borrow()
+    if let Some(Filter { rules, .. }) = &*blocker.filter.borrow()
         && blocker.is_active_on(page)
     {
-        unsafe {
-            ffi::webkit_user_content_manager_add_filter(manager.to_glib_none().0, filter.as_ptr());
+        for RuleSet(rules) in rules {
+            unsafe {
+                ffi::webkit_user_content_manager_add_filter(manager.to_glib_none().0, rules.as_ptr());
+            }
         }
+    }
+    // The scripts that wry adds only serve its IPC, which pages must not have.
+    manager.remove_all_scripts();
+    hosts.borrow_mut().clear();
+    add_script(webview, hosts, blocker, page, page);
+}
+
+fn add_script(
+    webview: &webkit2gtk::WebView,
+    hosts: &ScriptedHosts,
+    blocker: &Blocker,
+    page: &str,
+    url: &str,
+) {
+    if let Some(manager) = webview.user_content_manager()
+        && let Some(script) = script_for(blocker, hosts, page, url)
+    {
+        let (frames, time) = (UserContentInjectedFrames::AllFrames, UserScriptInjectionTime::Start);
+        manager.add_script(&UserScript::new(&script, frames, time, &[], &[]));
     }
 }
 

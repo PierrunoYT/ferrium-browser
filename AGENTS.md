@@ -35,7 +35,9 @@ end the process yourself.
 |`src/profile.rs`|What the files in the browser profile share|
 |`src/start.rs`|Building the start page|
 | `src/shell.html` | Tab strip and toolbar |
-| `src/start.html` | Start page, loaded as a `data:` address |
+|`src/start.html`|Start page, loaded as a `data:` address|
+|`src/blocker.rs`, `src/engine.rs`, `src/page.js`|Ad blocker: lists, and what runs inside pages|
+|`assets/ublock/`|Scripts of uBlock Origin, converted for the `adblock` crate|
 | `build.rs` | Renders `assets/logo.svg` to the icon of each system |
 | `installer/` | Windows installer, macOS disk image and Debian package |
 
@@ -57,6 +59,10 @@ that websites cannot reach them. It is in front of the pages and becomes higher 
 - **Create every tab with the toolbar's WebView2 environment**, so that all tabs share cookies.
 - **Drop `App` before the process exits**, so that WebView2 can save cookies.
 - **Never load `javascript:` addresses typed by the user.** They are searched instead.
+- **The scripts of the ad blocker must be in place before a page loads.** WebView2 adds them asynchronously,
+  which is too late for the first page of a tab, so `TabBlocker::prepare` waits for them. Do not hold back
+  page requests with a deferral of `WebResourceRequested` instead: the tab then hangs.
+- **WebKit accepts at most 150,000 rules at once**, fewer than the lists have. `RULE_SETS` splits them.
 - **On macOS, unhandled keys must skip tao's view.** `FocusObserver` in `macos.rs` arranges this. Without
   it, Home and End type control characters.
 - **On Linux, turn the sandbox on before the first page loads.** WebKitGTK leaves it off by default and
@@ -140,6 +146,10 @@ Publish the matching source code with every release, as the GPL requires.
   ```sh
   cargo tree --target <target> -e normal,no-proc-macro --prefix none -f "{p} {l}"
   ```
+
+- `assets/ublock/resources.json` comes from uBlock Origin 1.78.2. To update it, download the source code of a
+  release, run `node assets/ublock/convert.mjs <folder>`, and change the version here and in
+  `THIRD-PARTY-LICENSES.txt`.
 
 ## Documentation
 

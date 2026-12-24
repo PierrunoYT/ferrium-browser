@@ -19,20 +19,24 @@ wry = { version = "0.58", features = ["devtools"] }
 
 [target.'cfg(windows)'.dependencies]
 adblock = { version = "0.14", default-features = false, features = [
+    "css-validation",
     "embedded-domain-resolver",
     "full-regex-handling",
 ] }
+base64 = "0.23"
 webview2-com = "0.39"
 windows = { version = "0.62", features = [
     "Win32_System_Com",
     "Win32_System_Threading",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 
 [target.'cfg(not(windows))'.dependencies]
 adblock = { version = "0.14", default-features = false, features = [
     "content-blocking",
+    "css-validation",
     "embedded-domain-resolver",
     "full-regex-handling",
 ] }

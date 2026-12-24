@@ -2,53 +2,159 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Additional permission under GPLv3 section 7: see LICENSE-EXCEPTION.md.
 
-//! The list of ads in the format of WebKit, which compiles it and keeps the result.
+//! The filter lists in the format of WebKit, which compiles them and keeps the result.
 
-use std::{fs, path::PathBuf, process::Command};
+use std::{
+    cell::RefCell,
+    collections::HashSet,
+    fs,
+    hash::{DefaultHasher, Hash, Hasher},
+    path::PathBuf,
+    process::Command,
+    rc::Rc,
+};
 
-use super::profile_dir;
-use crate::{blocker::parse_list, profile::replace_file};
+use adblock::{Engine, lists::RuleTypes};
+use tao::event_loop::EventLoopProxy;
+use url::Url;
 
-/// The name of the compiled list in the store of WebKit.
-pub const RULES_NAME: &str = "easylist";
+use super::{RuleSet, profile_dir};
+use crate::{
+    UserEvent,
+    blocker::{Blocker, ListText, parse_lists},
+    engine,
+    profile::replace_file,
+};
 
-pub enum PreparedList {
-    /// WebKit has compiled this list before.
-    Compiled,
-    New {
-        /// Changes with the list and with Ferrium, whose next version may convert it differently.
-        version: String,
-        json: String,
-    },
+/// The names of the compiled rules in the store of WebKit, which accepts 150,000 rules each.
+pub const RULE_SETS: [(&str, RuleTypes); 2] =
+    [("blocking", RuleTypes::NetworkOnly), ("hiding", RuleTypes::CosmeticOnly)];
+
+/// What blocks ads in a page.
+pub struct Filter {
+    pub rules: Vec<RuleSet>,
+    /// Makes the scripts for pages, which WebKit knows nothing about.
+    pub engine: Engine,
 }
 
-pub fn prepare_list(list: String) -> PreparedList {
-    let version = list.lines().find(|line| line.starts_with("! Version:")).unwrap_or_default();
-    let version = format!("{} {version}", env!("CARGO_PKG_VERSION"));
+pub struct PreparedList {
+    engine: Engine,
+    /// Missing if WebKit has compiled these lists before.
+    new: Option<NewRules>,
+}
+
+struct NewRules {
+    /// Changes with the lists and with Ferrium, whose next version may convert them differently.
+    version: String,
+    /// One for each of `RULE_SETS`.
+    json: Vec<String>,
+}
+
+pub fn prepare_list(lists: Vec<ListText>) -> PreparedList {
+    let mut hasher = DefaultHasher::new();
+    lists.hash(&mut hasher);
+    let version = format!("{} {:x}", env!("CARGO_PKG_VERSION"), hasher.finish());
     let compiled = version_file().and_then(|file| fs::read_to_string(file).ok());
-    if compiled.as_ref() == Some(&version) {
-        return PreparedList::Compiled;
-    }
-    PreparedList::New { version, json: convert(list) }
+    let new = (compiled.as_ref() != Some(&version)).then(|| {
+        let json = RULE_SETS.iter().map(|(_, types)| convert(&lists, *types)).collect();
+        NewRules { version, json }
+    });
+    PreparedList { engine: engine::build(&lists, RuleTypes::All), new }
 }
 
-fn convert(list: String) -> String {
-    let (rules, _) = parse_list(list, true).into_content_blocking().expect("the list is in debug mode");
+fn convert(lists: &[ListText], types: RuleTypes) -> String {
+    let rules = parse_lists(lists, types, true).into_content_blocking();
+    let (rules, _) = rules.expect("the lists are in debug mode");
     serde_json::to_string(&rules).expect("rules are serializable")
 }
 
-/// Records which list WebKit has compiled, or that it has none.
-pub fn set_compiled(version: Option<&str>) {
+/// Collects the rule sets, which WebKit loads or compiles one after the other.
+pub struct Installation {
+    blocker: Rc<Blocker>,
+    proxy: EventLoopProxy<UserEvent>,
+    rules: Vec<RuleSet>,
+    missing: usize,
+    failed: bool,
+    /// Missing for rules that were compiled before.
+    version: Option<String>,
+}
+
+impl Installation {
+    /// Also returns the rules to compile. Sends `UserEvent::FilterChanged` when all are there. Until then,
+    /// the previous ones stay, but the new scripts can be used.
+    pub fn new(
+        blocker: &Rc<Blocker>,
+        list: PreparedList,
+        proxy: &EventLoopProxy<UserEvent>,
+    ) -> (Rc<RefCell<Self>>, Option<Vec<String>>) {
+        let (version, json) = list.new.map(|new| (new.version, new.json)).unzip();
+        let previous = blocker.filter.borrow_mut().take();
+        let rules = previous.map(|filter| filter.rules).unwrap_or_default();
+        *blocker.filter.borrow_mut() = Some(Filter { rules, engine: list.engine });
+        let installation = Self {
+            blocker: blocker.clone(),
+            proxy: proxy.clone(),
+            rules: Vec::new(),
+            missing: RULE_SETS.len(),
+            failed: false,
+            version,
+        };
+        (Rc::new(RefCell::new(installation)), json)
+    }
+
+    pub fn add(&mut self, result: Result<RuleSet, String>) {
+        match result {
+            Ok(rules) => self.rules.push(rules),
+            Err(error) => {
+                eprintln!("ferrium: WebKit cannot use the filter lists: {error}");
+                self.failed = true;
+            }
+        }
+        self.missing -= 1;
+        if self.missing > 0 {
+            return;
+        }
+        if !self.failed && self.version.is_some() {
+            set_compiled(self.version.as_deref());
+        } else if self.failed && self.version.is_none() {
+            // The compiled rules are gone or damaged, so make new ones.
+            set_compiled(None);
+            self.blocker.reload_list();
+        }
+        if let Some(filter) = &mut *self.blocker.filter.borrow_mut()
+            && !self.rules.is_empty()
+        {
+            filter.rules = std::mem::take(&mut self.rules);
+        }
+        let _ = self.proxy.send_event(UserEvent::FilterChanged);
+    }
+}
+
+/// Records which lists WebKit has compiled, or that it has none.
+fn set_compiled(version: Option<&str>) {
     let saved = version_file().map_or(Ok(()), |file| {
         replace_file(&file, version.unwrap_or_default().as_bytes())
     });
     if let Err(error) = saved {
-        eprintln!("ferrium: cannot save the version of the list of ads: {error}");
+        eprintln!("ferrium: cannot save the version of the filter lists: {error}");
     }
 }
 
 fn version_file() -> Option<PathBuf> {
-    Some(profile_dir()?.join("easylist.compiled"))
+    Some(profile_dir()?.join("lists.compiled"))
+}
+
+/// The hosts whose pages and frames have their script in a tab.
+pub type ScriptedHosts = Rc<RefCell<HashSet<String>>>;
+
+/// The script for the page or frame at this address, unless the tab has it. It must be added before the
+/// address loads.
+pub fn script_for(blocker: &Blocker, hosts: &ScriptedHosts, page: &str, url: &str) -> Option<String> {
+    let filter = blocker.filter.borrow();
+    let filter = filter.as_ref().filter(|_| blocker.is_active_on(page))?;
+    let address = Url::parse(url).ok()?;
+    let host = address.host_str()?;
+    hosts.borrow_mut().insert(host.to_owned()).then(|| engine::page_script(&filter.engine, url, host))
 }
 
 pub fn curl() -> Command {
@@ -61,11 +167,17 @@ mod tests {
 
     #[test]
     fn converts_blocking_hiding_and_exceptions() {
-        let list = "[Adblock Plus 2.0]\n! Version: 7\n||ads.test^$third-party\n@@||ads.test/fine.js\n##.ad";
-        let json = convert(list.into());
-        let rules: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
-        for kind in ["block", "ignore-previous-rules", "css-display-none"] {
-            assert!(rules.iter().any(|rule| rule["action"]["type"] == kind), "{kind}: {json}");
-        }
+        let list = "||ads.test^$third-party\n@@||ads.test/fine.js\n##.ad\nnews.test#@#.ad";
+        let lists = [(list.to_owned(), false)];
+        let kinds = |types| {
+            let rules: Vec<serde_json::Value> = serde_json::from_str(&convert(&lists, types)).unwrap();
+            let kind = |rule: &serde_json::Value| rule["action"]["type"].as_str().unwrap().to_owned();
+            rules.iter().map(kind).collect::<std::collections::BTreeSet<_>>()
+        };
+        let blocking = kinds(RuleTypes::NetworkOnly);
+        assert!(blocking.contains("block") && blocking.contains("ignore-previous-rules"), "{blocking:?}");
+        assert!(!blocking.contains("css-display-none"), "{blocking:?}");
+        let hiding = kinds(RuleTypes::CosmeticOnly);
+        assert!(hiding.contains("css-display-none") && !hiding.contains("block"), "{hiding:?}");
     }
 }

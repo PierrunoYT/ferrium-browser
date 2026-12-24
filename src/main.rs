@@ -10,6 +10,8 @@ compile_error!("Ferrium supports Windows, macOS and Linux");
 mod address;
 mod blocker;
 mod bookmarks;
+mod directives;
+mod engine;
 mod history;
 mod platform;
 mod profile;
@@ -185,7 +187,7 @@ enum UserEvent {
 
 struct Page {
     webview: WebView,
-    _hooks: platform::Hooks,
+    hooks: platform::Hooks,
 }
 
 struct Tab {
@@ -377,9 +379,13 @@ impl TabFactory {
         let hooks = platform::attach_tab(&webview, id, &self.proxy, &self.blocker)?;
         // Only now, so that nothing of the first page gets past the ad blocker.
         if let Some(url) = url {
-            webview.load_url(if url == START { &start::ADDRESS } else { url })?;
+            let url = if url == START { &start::ADDRESS } else { url };
+            #[cfg(windows)]
+            platform::load_first(&webview, &hooks, url)?;
+            #[cfg(not(windows))]
+            webview.load_url(url)?;
         }
-        Ok(Page { webview, _hooks: hooks })
+        Ok(Page { webview, hooks })
     }
 }
 
@@ -735,8 +741,8 @@ impl App {
     #[cfg(not(windows))]
     fn apply_filter(&self) {
         for tab in &self.tabs {
-            if let Some(Page { webview, .. }) = &tab.page {
-                platform::apply_filter(webview, &self.factory.blocker, tab.address());
+            if let Some(Page { webview, hooks }) = &tab.page {
+                platform::apply_filter(webview, hooks, &self.factory.blocker, tab.address());
             }
         }
     }
@@ -825,7 +831,9 @@ impl App {
                         {
                             tab.update_url();
                             // The next page may have failed or become a download, so that this one stays.
-                            platform::apply_filter(tab.webview(), &self.factory.blocker, &tab.url);
+                            if let Some(Page { webview, hooks }) = &tab.page {
+                                platform::apply_filter(webview, hooks, &self.factory.blocker, &tab.url);
+                            }
                         }
                         self.record_visit(index, true);
                         self.show_bookmarks(&self.tabs[index])?;
@@ -916,12 +924,13 @@ impl App {
             #[cfg(windows)]
             UserEvent::NewWindow(request) => match self.factory.build(None, None) {
                 Ok(tab) => {
-                    let completed = request.complete(Some(tab.webview()));
+                    let page = tab.page.as_ref().expect("a built tab has its page");
+                    let opened = request.open(&page.webview, &page.hooks);
                     self.add(tab)?;
-                    completed?;
+                    opened?;
                 }
                 Err(error) => {
-                    request.complete(None)?;
+                    request.fail()?;
                     return Err(error);
                 }
             },

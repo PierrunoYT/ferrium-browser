@@ -43,8 +43,8 @@ Ferrium is one of the open-source desktop apps from [Pierruno](https://pierruno.
   and those of websites are on the start page too.
 - **History.** Ferrium keeps the pages you visit, on your computer only, and suggests them while you type an
   address. You can search the history, remove single pages or clear it.
-- **Ad blocking.** Ferrium blocks ads with [EasyList](https://easylist.to/). The shield in the address bar
-  allows them on a site.
+- **Ad blocking.** Ferrium blocks ads, trackers and known malicious sites with the filter lists and scripts of
+  [uBlock Origin](https://github.com/gorhill/uBlock). The shield in the address bar allows them on a site.
 - **A start page of its own.** New tabs open a simple page with a search box, without loading a website.
 - **Sign-in popups that work.** Popups open as tabs and stay connected to the page that opened them.
   Popups you did not click for are blocked.
@@ -158,8 +158,9 @@ Uninstalling Ferrium keeps them. To erase them, close Ferrium and delete them.
 | Linux | `$XDG_DATA_HOME/ferrium`, or `~/.local/share/ferrium` if `XDG_DATA_HOME` is not set |
 
 Searches use DuckDuckGo. The start page contacts nobody until you search. On Windows, SmartScreen, a Microsoft service, checks
-sites and downloads for known threats. While ad blocking is on, Ferrium downloads EasyList from easylist.to
-every four days. The menu button next to the address bar leads to the switch that turns it off.
+sites and downloads for known threats. While ad blocking is on, Ferrium checks for new filter lists every day,
+at ublockorigin.github.io, malware-filter.gitlab.io and pgl.yoyo.org. The menu button next to the address bar
+leads to the switch that turns it off.
 
 ## Development
 
@@ -178,7 +179,10 @@ cargo test
 | `src/session.rs` | Keeping the open tabs for the next start |
 | `src/bookmarks.rs` | Bookmarks |
 | `src/history.rs` | Visited pages, and suggestions for the address bar |
-| `src/blocker.rs` | Ad blocking: settings and the list of ads |
+| `src/blocker.rs` | Ad blocking: settings and filter lists |
+| `src/directives.rs` | Conditions in filter lists |
+| `src/engine.rs`, `src/page.js` | What the ad blocker runs inside pages |
+| `assets/ublock/` | The scripts of uBlock Origin, and the program that converts them |
 | `src/profile.rs` | What the files in the browser profile share |
 | `src/start.rs` | Building the start page |
 | `src/shell.html` | Tab strip, toolbar, suggestions and lists |

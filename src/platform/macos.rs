@@ -35,7 +35,8 @@ use objc2_foundation::{
 };
 use objc2_web_kit::{
     WKContentRuleList, WKContentRuleListStore, WKFindConfiguration, WKFindResult, WKFrameInfo,
-    WKNavigation, WKNavigationDelegate, WKUIDelegate, WKWebView,
+    WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKUIDelegate,
+    WKUserScript, WKUserScriptInjectionTime, WKWebView,
 };
 use tao::{
     event_loop::{EventLoop, EventLoopProxy},
@@ -48,7 +49,7 @@ use wry::{
 
 use super::{
     bounds::{page_bounds, shell_bounds},
-    rules::{PreparedList, RULES_NAME, set_compiled},
+    rules::{Filter, Installation, PreparedList, RULE_SETS, ScriptedHosts, script_for},
 };
 use crate::{Command, FindQuery, Panel, TabId, UserEvent, blocker::Blocker};
 
@@ -309,6 +310,7 @@ pub fn popup_response(tab: &WebView) -> NewWindowResponse {
 
 /// Objects that WebKit only refers to weakly. They must live as long as the tab.
 pub struct Hooks {
+    hosts: ScriptedHosts,
     _observer: Retained<Observer>,
     _navigation: Retained<NavigationDelegate>,
     _ui: Retained<UiDelegate>,
@@ -327,14 +329,23 @@ pub fn attach_tab(
         webview.configuration().preferences().setJavaScriptCanOpenWindowsAutomatically(false);
 
         let navigation = webview.navigationDelegate().expect("wry sets a navigation delegate");
-        let navigation =
-            NavigationDelegate::new(mtm, navigation, id, proxy.clone(), blocker.clone());
+        let hosts = ScriptedHosts::default();
+        let navigation = NavigationDelegate::new(
+            mtm,
+            NavigationDelegateIvars {
+                inner: navigation,
+                id,
+                proxy: proxy.clone(),
+                blocker: blocker.clone(),
+                hosts: hosts.clone(),
+            },
+        );
         webview.setNavigationDelegate(Some(ProtocolObject::from_ref(&*navigation)));
         let ui = webview.UIDelegate().expect("wry sets a UI delegate");
         let ui = UiDelegate::new(mtm, ui, id, proxy.clone());
         webview.setUIDelegate(Some(ProtocolObject::from_ref(&*ui)));
         let observer = Observer::new(mtm, webview, id, proxy.clone());
-        Ok(Hooks { _observer: observer, _navigation: navigation, _ui: ui })
+        Ok(Hooks { hosts, _observer: observer, _navigation: navigation, _ui: ui })
     }
 }
 
@@ -352,69 +363,79 @@ pub fn stop(tab: &WebView) -> wry::Result<()> {
     Ok(())
 }
 
-/// A compiled list of ads.
-pub type Filter = Retained<WKContentRuleList>;
+/// Compiled rules.
+pub type RuleSet = Retained<WKContentRuleList>;
 
 /// Sends `UserEvent::FilterChanged` when it is done.
 pub fn install_list(blocker: &Rc<Blocker>, list: PreparedList, proxy: &EventLoopProxy<UserEvent>) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let Some(store) = (unsafe { WKContentRuleListStore::defaultStore(mtm) }) else { return };
-    let (version, json) = match list {
-        PreparedList::Compiled => (None, None),
-        PreparedList::New { version, json } => (Some(version), Some(NSString::from_str(&json))),
-    };
-    let (blocker, proxy) = (blocker.clone(), proxy.clone());
-    let installed = RcBlock::new(move |filter: *mut WKContentRuleList, error: *mut NSError| {
-        if let Some(filter) = unsafe { Retained::retain(filter) } {
-            if version.is_some() {
-                set_compiled(version.as_deref());
-            }
-            *blocker.filter.borrow_mut() = Some(filter);
-        } else {
-            let reason = unsafe { error.as_ref() }.map(|error| error.localizedDescription().to_string());
-            eprintln!("ferrium: WebKit cannot use the list of ads: {}", reason.unwrap_or_default());
-            if version.is_none() {
-                // The compiled list is gone or damaged, so make a new one.
-                set_compiled(None);
-                blocker.reload_list();
-            }
-        }
-        let _ = proxy.send_event(UserEvent::FilterChanged);
+    let (installation, json) = Installation::new(blocker, list, proxy);
+    let mut json = json.into_iter().flatten().map(|json| NSString::from_str(&json));
+    let installed = RcBlock::new(move |rules: *mut WKContentRuleList, error: *mut NSError| {
+        let rules = unsafe { Retained::retain(rules) }.ok_or_else(|| {
+            let error = unsafe { error.as_ref() };
+            error.map(|error| error.localizedDescription().to_string()).unwrap_or_default()
+        });
+        installation.borrow_mut().add(rules);
     });
-    let name = NSString::from_str(RULES_NAME);
-    unsafe {
-        if json.is_some() {
-            store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
-                Some(&name),
-                json.as_deref(),
-                Some(&installed),
-            );
-        } else {
-            store.lookUpContentRuleListForIdentifier_completionHandler(Some(&name), Some(&installed));
+    for (name, _) in RULE_SETS {
+        let name = NSString::from_str(name);
+        unsafe {
+            if let Some(json) = json.next() {
+                store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
+                    Some(&name),
+                    Some(&json),
+                    Some(&installed),
+                );
+            } else {
+                store.lookUpContentRuleListForIdentifier_completionHandler(Some(&name), Some(&installed));
+            }
         }
     }
 }
 
 /// Blocks ads from now on, if that is wanted on this page.
-pub fn apply_filter(tab: &WebView, blocker: &Blocker, page: &str) {
-    set_filter(&tab.webview(), blocker, page);
+pub fn apply_filter(tab: &WebView, hooks: &Hooks, blocker: &Blocker, page: &str) {
+    set_filter(&tab.webview(), &hooks.hosts, blocker, page);
 }
 
-fn set_filter_for_next_page(webview: &WKWebView, blocker: &Blocker) {
-    if let Some(url) = unsafe { webview.URL() }.and_then(|url| url.absoluteString()) {
-        set_filter(webview, blocker, &url.to_string());
+fn address(webview: &WKWebView) -> Option<String> {
+    Some(unsafe { webview.URL() }?.absoluteString()?.to_string())
+}
+
+fn set_filter_for_next_page(webview: &WKWebView, hosts: &ScriptedHosts, blocker: &Blocker) {
+    if let Some(url) = address(webview) {
+        set_filter(webview, hosts, blocker, &url);
     }
 }
 
-fn set_filter(webview: &WKWebView, blocker: &Blocker, page: &str) {
+fn set_filter(webview: &WKWebView, hosts: &ScriptedHosts, blocker: &Blocker, page: &str) {
     unsafe {
         let content = webview.configuration().userContentController();
         content.removeAllContentRuleLists();
-        if let Some(filter) = &*blocker.filter.borrow()
+        if let Some(Filter { rules, .. }) = &*blocker.filter.borrow()
             && blocker.is_active_on(page)
         {
-            content.addContentRuleList(filter);
+            rules.iter().for_each(|rules| content.addContentRuleList(rules));
         }
+        // The scripts that wry adds only serve its IPC, which pages must not have.
+        content.removeAllUserScripts();
+    }
+    hosts.borrow_mut().clear();
+    add_script(webview, hosts, blocker, page, page);
+}
+
+fn add_script(webview: &WKWebView, hosts: &ScriptedHosts, blocker: &Blocker, page: &str, url: &str) {
+    let Some(script) = script_for(blocker, hosts, page, url) else { return };
+    unsafe {
+        let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+            WKUserScript::alloc(webview.mtm()),
+            &NSString::from_str(&script),
+            WKUserScriptInjectionTime::AtDocumentStart,
+            false,
+        );
+        webview.configuration().userContentController().addUserScript(&script);
     }
 }
 
@@ -605,6 +626,7 @@ struct NavigationDelegateIvars {
     id: TabId,
     proxy: EventLoopProxy<UserEvent>,
     blocker: Rc<Blocker>,
+    hosts: ScriptedHosts,
 }
 
 define_class!(
@@ -631,18 +653,37 @@ define_class!(
     }
 
     unsafe impl WKNavigationDelegate for NavigationDelegate {
+        #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
+        fn decide(
+            &self,
+            webview: &WKWebView,
+            action: &WKNavigationAction,
+            decide: &Block<dyn Fn(WKNavigationActionPolicy)>,
+        ) {
+            let NavigationDelegateIvars { inner, blocker, hosts, .. } = self.ivars();
+            let url = unsafe { action.request() }.URL().and_then(|url| url.absoluteString());
+            // Also called for the page itself, which starts over with its own script.
+            if let (Some(page), Some(url)) = (address(webview), url) {
+                add_script(webview, hosts, blocker, &page, &url.to_string());
+            }
+            unsafe {
+                inner.webView_decidePolicyForNavigationAction_decisionHandler(webview, action, decide);
+            }
+        }
+
         #[unsafe(method(webView:didStartProvisionalNavigation:))]
         fn started(&self, webview: &WKWebView, navigation: Option<&WKNavigation>) {
-            let NavigationDelegateIvars { inner, blocker, .. } = self.ivars();
+            let NavigationDelegateIvars { inner, blocker, hosts, .. } = self.ivars();
             if inner.respondsToSelector(sel!(webView:didStartProvisionalNavigation:)) {
                 unsafe { inner.webView_didStartProvisionalNavigation(webview, navigation) };
             }
-            set_filter_for_next_page(webview, blocker);
+            set_filter_for_next_page(webview, hosts, blocker);
         }
 
         #[unsafe(method(webView:didReceiveServerRedirectForProvisionalNavigation:))]
         fn redirected(&self, webview: &WKWebView, _navigation: Option<&WKNavigation>) {
-            set_filter_for_next_page(webview, &self.ivars().blocker);
+            let NavigationDelegateIvars { blocker, hosts, .. } = self.ivars();
+            set_filter_for_next_page(webview, hosts, blocker);
         }
 
         #[unsafe(method(webView:didCommitNavigation:))]
@@ -684,15 +725,8 @@ define_class!(
 );
 
 impl NavigationDelegate {
-    fn new(
-        mtm: MainThreadMarker,
-        inner: Retained<ProtocolObject<dyn WKNavigationDelegate>>,
-        id: TabId,
-        proxy: EventLoopProxy<UserEvent>,
-        blocker: Rc<Blocker>,
-    ) -> Retained<Self> {
-        let delegate =
-            Self::alloc(mtm).set_ivars(NavigationDelegateIvars { inner, id, proxy, blocker });
+    fn new(mtm: MainThreadMarker, ivars: NavigationDelegateIvars) -> Retained<Self> {
+        let delegate = Self::alloc(mtm).set_ivars(ivars);
         unsafe { msg_send![super(delegate), init] }
     }
 }

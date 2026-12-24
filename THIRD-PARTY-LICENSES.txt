@@ -17,6 +17,7 @@ Contents:
   4. Microsoft Edge WebView2 SDK license
   5. Go license
   6. Mozilla Public License 2.0
+  7. uBlock Origin
 
 
 ===============================================================================
@@ -57,6 +58,9 @@ crossbeam-channel 0.5.17 (see also section 5)
 crossbeam-utils 0.8.23
   Copyright (c) 2019 The Crossbeam Project Developers
 
+derive_more 2.1.1
+  Copyright (c) 2016 Jelte Fennema
+
 deranged 0.5.9
   Copyright (c) 2024 Jacob Pratt et al.
 
@@ -79,6 +83,7 @@ url 2.5.9
 idna_adapter 1.2.2
   Copyright (c) The rust-url developers
 
+dtoa 1.0.11
 itoa 1.0.19
 serde 1.0.230
 serde_core 1.0.230
@@ -100,11 +105,21 @@ parking_lot_core 0.9.12
 memchr 2.8.4
   Copyright (c) 2015 Andrew Gallant
 
+new_debug_unreachable 1.0.6
+  Copyright (c) 2015 Jonathan Reem
+
 num-conv 0.2.2
   Copyright (c) Jacob Pratt
 
+phf 0.11.3
+phf_shared 0.11.3
+  Copyright (c) 2014-2022 Steven Fackler, Yuki Okushi
+
 powerfmt 0.2.1
   Copyright (c) 2023 Jacob Pratt et al.
+
+precomputed-hash 0.1.1
+  Copyright (c) 2017 Emilio Cobos Álvarez
 
 psl-types 2.0.11
   Copyright (c) 2021 Rushmore Mushambi
@@ -120,6 +135,13 @@ scopeguard 1.2.0
 
 seahash 4.1.0
   By ticki and Tom Almeida
+
+servo_arc 0.4.3
+  By the Servo Project Developers
+
+siphasher 1.0.5
+  Copyright 2012-2016 The Rust Project Developers
+  Copyright 2016-2026 Frank Denis
 
 smallvec 1.16.7
   Copyright (c) 2018 The Servo Project Developers
@@ -682,6 +704,18 @@ adblock 0.14.0
   By Brave Software, Anton Lazarev, Andrius Aucinas and contributors
   Source code: https://github.com/brave/adblock-rust
 
+cssparser 0.35.0
+  By Simon Sapin and the Servo Project Developers
+  Source code: https://github.com/servo/rust-cssparser
+
+dtoa-short 0.3.5
+  By Xidorn Quan
+  Source code: https://github.com/upsuper/dtoa-short
+
+selectors 0.32.0
+  By the Servo Project Developers
+  Source code: https://github.com/servo/stylo
+
 Public Suffix List, as part of psl 2.1.283
   By the Mozilla Foundation and contributors
   Source code: https://publicsuffix.org/list/
@@ -697,3 +731,17 @@ option-ext 0.2.0
 This Source Code Form is subject to the terms of the Mozilla Public License,
 v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain
 one at https://mozilla.org/MPL/2.0/.
+
+
+===============================================================================
+7. uBlock Origin
+===============================================================================
+
+The scripts that the ad blocker runs in web pages, and the harmless files it
+gives them in place of blocked ones, from uBlock Origin 1.78.2
+  Copyright (C) 2014-present Raymond Hill
+  Source code: https://github.com/gorhill/uBlock
+
+Licensed under the GNU General Public License, version 3 or later (see LICENSE).
+Ferrium contains them as data in assets/ublock/resources.json. The additional
+permission in LICENSE-EXCEPTION.md does not cover them.

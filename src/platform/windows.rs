@@ -49,8 +49,7 @@ const ICON_RESOURCE: u16 = 1;
 /// Popups arrive as `UserEvent::NewWindow`, so tabs are never built for an opener here.
 pub enum Opener {}
 
-/// Nothing has to be kept alive with a tab.
-pub struct Hooks;
+pub type Hooks = requests::TabBlocker;
 
 /// A request for a popup. The opening page is blocked until it is completed.
 pub struct PopupRequest {
@@ -59,14 +58,33 @@ pub struct PopupRequest {
 }
 
 impl PopupRequest {
-    /// Hands the popup its tab, or fails it. The tab must not have loaded anything yet.
-    pub fn complete(self, tab: Option<&WebView>) -> wry::Result<()> {
+    /// Hands the popup its tab, which must not have loaded anything yet.
+    pub fn open(self, tab: &WebView, hooks: &Hooks) -> wry::Result<()> {
+        let mut url = PWSTR::null();
+        unsafe { self.args.Uri(&mut url) }?;
+        let webview = tab.webview();
+        let target = webview.clone();
+        Ok(hooks.prepare(&webview, &take_pwstr(url), move || self.complete(Some(&target)))?)
+    }
+
+    pub fn fail(self) -> wry::Result<()> {
+        Ok(self.complete(None)?)
+    }
+
+    fn complete(self, tab: Option<&ICoreWebView2>) -> windows::core::Result<()> {
         unsafe {
-            let result = tab.map_or(Ok(()), |tab| self.args.SetNewWindow(&tab.webview()));
+            let result = tab.map_or(Ok(()), |tab| self.args.SetNewWindow(tab));
             self.deferral.Complete()?;
-            Ok(result?)
+            result
         }
     }
+}
+
+/// Loads the first page of a tab.
+pub fn load_first(tab: &WebView, hooks: &Hooks, url: &str) -> wry::Result<()> {
+    let webview = tab.webview();
+    let (target, address) = (webview.clone(), HSTRING::from(url));
+    Ok(hooks.prepare(&webview, url, move || unsafe { target.Navigate(&address) })?)
 }
 
 pub fn show_error(message: &str) {
@@ -233,7 +251,7 @@ pub fn attach_tab(
     blocker: &Rc<Blocker>,
 ) -> wry::Result<Hooks> {
     let webview = tab.webview();
-    requests::attach(&webview, blocker)?;
+    let hooks = requests::attach(&webview, blocker)?;
     let sender = |event: fn(TabId) -> UserEvent| {
         let proxy = proxy.clone();
         move || {
@@ -341,7 +359,7 @@ pub fn attach_tab(
             &mut token,
         )?;
     }
-    Ok(Hooks)
+    Ok(hooks)
 }
 
 pub fn reload_without_cache(tab: &WebView) -> wry::Result<()> {

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Additional permission under GPLv3 section 7: see LICENSE-EXCEPTION.md.
 
-//! Ad blocking with EasyList. WebKit gets the whole list and blocks by itself. WebView2 cannot do that, so
-//! Ferrium checks each request there.
+//! Ad blocking with the lists that uBlock Origin uses by default. WebKit gets them and blocks by itself.
+//! WebView2 cannot do that, so Ferrium checks each request there.
 
 use std::{
     cell::{Cell, RefCell},
@@ -11,26 +11,86 @@ use std::{
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
-use adblock::{FilterSet, lists::ParseOptions};
+use adblock::{
+    FilterSet,
+    lists::{ParseOptions, RuleTypes},
+    resources::PermissionMask,
+};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::{
+    directives::apply_conditions,
     platform,
     profile::{lock, replace_file},
 };
 
-const LIST_URL: &str = "https://easylist.to/easylist/easylist.txt";
-/// EasyList asks for this.
-const LIST_LIFETIME: Duration = Duration::from_secs(4 * 24 * 60 * 60);
+struct List {
+    file: &'static str,
+    url: &'static str,
+    /// Whether its rules may run the scripts that can change anything on a page. As in uBlock Origin, only
+    /// its own lists may.
+    trusted: bool,
+}
+
+const LISTS: [List; 9] = [
+    List {
+        file: "ublock-filters.txt",
+        url: "https://ublockorigin.github.io/uAssets/filters/filters.min.txt",
+        trusted: true,
+    },
+    List {
+        file: "ublock-badware.txt",
+        url: "https://ublockorigin.github.io/uAssets/filters/badware.min.txt",
+        trusted: true,
+    },
+    List {
+        file: "ublock-privacy.txt",
+        url: "https://ublockorigin.github.io/uAssets/filters/privacy.min.txt",
+        trusted: true,
+    },
+    List {
+        file: "ublock-quick-fixes.txt",
+        url: "https://ublockorigin.github.io/uAssets/filters/quick-fixes.min.txt",
+        trusted: true,
+    },
+    List {
+        file: "ublock-unbreak.txt",
+        url: "https://ublockorigin.github.io/uAssets/filters/unbreak.min.txt",
+        trusted: true,
+    },
+    List {
+        file: "easylist.txt",
+        url: "https://ublockorigin.github.io/uAssets/thirdparties/easylist.txt",
+        trusted: false,
+    },
+    List {
+        file: "easyprivacy.txt",
+        url: "https://ublockorigin.github.io/uAssets/thirdparties/easyprivacy.txt",
+        trusted: false,
+    },
+    List {
+        file: "urlhaus.txt",
+        url: "https://malware-filter.gitlab.io/urlhaus-filter/urlhaus-filter-agh-online.txt",
+        trusted: false,
+    },
+    List {
+        file: "peter-lowe.txt",
+        url: "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=adblockplus&showintro=1&mimetype=plaintext",
+        trusted: false,
+    },
+];
+/// Sites change to get around the rules, and the lists follow within hours. Lists that are still the same
+/// are not downloaded again.
+const LIST_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 const RETRY: Duration = Duration::from_secs(10 * 60);
 const CHECK_AGAIN: Duration = Duration::from_secs(60 * 60);
 /// How often to look whether the worker has finished.
 const WORKER_CHECK: Duration = Duration::from_millis(50);
-/// How long the first tab waits for the list at most. Reading it takes a tenth of that.
+/// How long the first tab waits for the lists at most. Reading them takes a third of that.
 const MAX_WAIT: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -47,58 +107,69 @@ impl Settings {
     }
 }
 
+/// The rules of a list that apply to Ferrium, and whether it is trusted.
+pub type ListText = (String, bool);
+
+/// What the worker has done.
+struct Update {
+    /// Missing if the lists are the same as before.
+    list: Option<platform::PreparedList>,
+    /// The other lists can still be used after this.
+    error: Option<io::Error>,
+}
+
 pub struct Blocker {
     settings_file: PathBuf,
-    list_file: PathBuf,
+    lists_folder: PathBuf,
     settings: RefCell<Settings>,
-    /// Missing until the list has been loaded.
+    /// Missing until the lists have been loaded.
     pub filter: RefCell<Option<platform::Filter>>,
-    /// Reads or downloads the list, and prepares it.
-    worker: RefCell<Option<Receiver<io::Result<platform::PreparedList>>>>,
+    /// Reads or downloads the lists, and prepares them.
+    worker: RefCell<Option<Receiver<Update>>>,
     list_loaded: Cell<bool>,
     next_check: Cell<Instant>,
 }
 
 impl Blocker {
-    /// Starts to read the list, if there is one.
+    /// Starts to read the lists, if there are any.
     pub fn open(folder: &Path) -> Self {
         let settings_file = folder.join("adblock.json");
         let blocker = Self {
             settings: RefCell::new(Settings::read(&settings_file)),
             settings_file,
-            list_file: folder.join("easylist.txt"),
+            lists_folder: folder.join("lists"),
             filter: RefCell::new(None),
             worker: RefCell::new(None),
             list_loaded: Cell::new(false),
             next_check: Cell::new(Instant::now()),
         };
-        if blocker.list_file.exists() {
+        if blocker.has_lists() {
             blocker.update();
         }
         blocker
     }
 
-    /// Waits for the list that `open` reads, so that it also covers the first page.
-    pub fn first_list(&self) -> Option<platform::PreparedList> {
-        let list = self.worker.borrow().as_ref()?.recv_timeout(MAX_WAIT).ok()?;
-        *self.worker.borrow_mut() = None;
-        self.finish(list)
+    fn has_lists(&self) -> bool {
+        LISTS.iter().any(|list| self.lists_folder.join(list.file).exists())
     }
 
-    fn finish(&self, list: io::Result<platform::PreparedList>) -> Option<platform::PreparedList> {
+    /// Waits for the lists that `open` reads, so that they also cover the first page.
+    pub fn first_list(&self) -> Option<platform::PreparedList> {
+        let update = self.worker.borrow().as_ref()?.recv_timeout(MAX_WAIT).ok()?;
+        *self.worker.borrow_mut() = None;
+        self.finish(update)
+    }
+
+    fn finish(&self, Update { list, error }: Update) -> Option<platform::PreparedList> {
         let now = Instant::now();
-        match list {
-            Ok(list) => {
-                self.list_loaded.set(true);
-                self.next_check.set(now);
-                Some(list)
-            }
-            Err(error) => {
-                eprintln!("ferrium: cannot load the list of ads: {error}");
-                self.next_check.set(now + RETRY);
-                None
-            }
+        if list.is_some() {
+            self.list_loaded.set(true);
         }
+        self.next_check.set(if error.is_some() { now + RETRY } else { now });
+        if let Some(error) = error {
+            eprintln!("ferrium: cannot update the ad blocker: {error}");
+        }
+        list
     }
 
     /// Loads the list again, because WebKit lost what it had compiled.
@@ -167,35 +238,33 @@ impl Blocker {
             None => None,
             Some(worker) => match worker.try_recv() {
                 Err(TryRecvError::Empty) => return (now + WORKER_CHECK, None),
-                Err(TryRecvError::Disconnected) => Some(Err(io::Error::other("the worker failed"))),
-                Ok(result) => Some(result),
+                Err(TryRecvError::Disconnected) => {
+                    Some(Update { list: None, error: Some(io::Error::other("the worker failed")) })
+                }
+                Ok(update) => Some(update),
             },
         };
-        if let Some(result) = finished {
+        if let Some(update) = finished {
             *self.worker.borrow_mut() = None;
-            let list = self.finish(result);
+            let list = self.finish(update);
             return (self.next_check.get(), list);
         }
         if now < self.next_check.get() {
             return (self.next_check.get(), None);
         }
-        let age = fs::metadata(&self.list_file).and_then(|file| file.modified()).ok();
-        // A date in the future counts as new.
-        let age = age.map(|modified| modified.elapsed().unwrap_or_default());
-        let download = age.is_none_or(|age| age > LIST_LIFETIME);
-        // An old list is better than none until the new one has arrived.
-        let read = !self.list_loaded.get() && age.is_some();
-        if !self.is_enabled() || (!read && !download) {
+        // Old lists are better than none until the new ones have arrived.
+        let read = !self.list_loaded.get() && self.has_lists();
+        if !self.is_enabled() || (!read && !LISTS.iter().any(|list| is_outdated(list, &self.lists_folder))) {
             self.next_check.set(now + CHECK_AGAIN);
             return (self.next_check.get(), None);
         }
         let (sender, receiver) = mpsc::channel();
-        let file = self.list_file.clone();
+        let folder = self.lists_folder.clone();
         thread::spawn(move || {
-            let saved = if read { read_list(&file).ok() } else { None };
-            // This also replaces a damaged file.
-            let list = saved.map_or_else(|| download_list(&file), Ok);
-            let _ = sender.send(list.map(platform::prepare_list));
+            let (changed, error) = if read { (true, None) } else { download_lists(&folder) };
+            let lists = if changed { read_lists(&folder) } else { Vec::new() };
+            let list = (!lists.is_empty()).then(|| platform::prepare_list(lists));
+            let _ = sender.send(Update { list, error });
         });
         *self.worker.borrow_mut() = Some(receiver);
         (now + WORKER_CHECK, None)
@@ -216,37 +285,88 @@ fn belongs_to(host: &str, site: &str) -> bool {
     host.strip_suffix(site).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
 }
 
-/// Uses the `curl` of the system, which keeps its encryption up to date.
-fn download_list(file: &Path) -> io::Result<String> {
-    let _lock = lock(file)?;
+fn is_outdated(list: &List, folder: &Path) -> bool {
+    let modified = fs::metadata(folder.join(list.file)).and_then(|file| file.modified());
+    // A date in the future counts as new.
+    modified.map_or(true, |modified| modified.elapsed().unwrap_or_default() > LIST_LIFETIME)
+}
+
+/// Downloads the outdated lists. Returns whether any has changed, and one of the errors.
+fn download_lists(folder: &Path) -> (bool, Option<io::Error>) {
+    let results: Vec<io::Result<bool>> = thread::scope(|scope| {
+        let outdated = LISTS.iter().filter(|list| is_outdated(list, folder));
+        let downloads: Vec<_> =
+            outdated.map(|list| scope.spawn(move || download_list(list, folder))).collect();
+        let failed = |_| Err(io::Error::other("the download crashed"));
+        downloads.into_iter().map(|download| download.join().unwrap_or_else(failed)).collect()
+    });
+    let changed = results.iter().any(|result| matches!(result, Ok(true)));
+    (changed, results.into_iter().find_map(Result::err))
+}
+
+/// Uses the `curl` of the system, which keeps its encryption up to date. Returns whether the list is new.
+fn download_list(list: &List, folder: &Path) -> io::Result<bool> {
+    fs::create_dir_all(folder)?;
+    let file = folder.join(list.file);
+    let _lock = lock(&file)?;
     let new = file.with_extension("download");
-    let output = platform::curl()
-        .args(["--silent", "--show-error", "--fail", "--location", "--proto", "=https"])
+    let _ = fs::remove_file(&new);
+    let mut curl = platform::curl();
+    curl.args(["--silent", "--show-error", "--fail", "--location", "--proto", "=https"])
         .args(["--compressed", "--max-time", "120", "--output"])
-        .arg(&new)
-        .arg(LIST_URL)
-        .output()?;
+        .arg(&new);
+    if file.exists() {
+        // The server only sends a list that has changed since.
+        curl.arg("--time-cond").arg(&file);
+    }
+    let output = curl.arg(list.url).output()?;
+    let fail = |reason: &str| Err(io::Error::other(format!("{}: {reason}", list.url)));
     if !output.status.success() {
-        return Err(io::Error::other(String::from_utf8_lossy(&output.stderr).trim().to_owned()));
+        return fail(String::from_utf8_lossy(&output.stderr).trim());
     }
-    let list = read_list(&new)?;
+    // `curl` leaves an empty file or none if the list has not changed.
+    if file.exists() && fs::metadata(&new).map_or(true, |new| new.len() == 0) {
+        let _ = fs::remove_file(new);
+        fs::File::options().write(true).open(file)?.set_modified(SystemTime::now())?;
+        return Ok(false);
+    }
+    if !is_list(&fs::read_to_string(&new)?) {
+        return fail("this is not a filter list");
+    }
     fs::rename(new, file)?;
-    Ok(list)
+    Ok(true)
 }
 
-fn read_list(file: &Path) -> io::Result<String> {
-    let list = fs::read_to_string(file)?;
-    // A network that wants a login first may answer a download with its own page.
-    if !list.starts_with("[Adblock") {
-        return Err(io::Error::other("the file is not a list of ads"));
-    }
-    Ok(list)
+/// A network that wants a login first may answer a download with its own page.
+fn is_list(text: &str) -> bool {
+    text.starts_with(['[', '!'])
 }
 
-pub fn parse_list(list: String, for_webkit: bool) -> FilterSet {
+/// Removes damaged files, so that they are downloaded again.
+fn read_lists(folder: &Path) -> Vec<ListText> {
+    let read = |list: &List| {
+        let file = folder.join(list.file);
+        let text = fs::read(&file).ok()?;
+        match String::from_utf8(text) {
+            Ok(text) if is_list(&text) => Some((apply_conditions(&text), list.trusted)),
+            _ => {
+                let _ = fs::remove_file(file);
+                None
+            }
+        }
+    };
+    LISTS.iter().filter_map(read).collect()
+}
+
+pub fn parse_lists(lists: &[ListText], rule_types: RuleTypes, for_webkit: bool) -> FilterSet {
     // Only the debug mode keeps what the conversion for WebKit needs.
     let mut filters = FilterSet::new(for_webkit);
-    filters.add_filter_list(list, ParseOptions::default());
+    for (text, trusted) in lists {
+        // The same bit as in `assets/ublock/convert.mjs`.
+        let permissions = PermissionMask::from_bits((*trusted).into());
+        let options = ParseOptions { permissions, rule_types, ..Default::default() };
+        filters.add_filter_list(text.clone(), options);
+    }
     filters
 }
 
