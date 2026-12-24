@@ -51,6 +51,7 @@ pub fn shortcut(key: Key, modifiers: Modifiers) -> Option<Command> {
         (true, false, false, Char('d')) => Command::ToggleBookmark,
         (true, true, false, Char('o')) => Command::TogglePanel(Panel::Bookmarks),
         (true, false, false, Char('h')) => Command::TogglePanel(Panel::History),
+        (true, false, false, Char(',')) => Command::TogglePanel(Panel::Settings),
         #[cfg(not(windows))]
         (true, false, false, Char('f')) => Command::ShowFind,
         #[cfg(not(windows))]

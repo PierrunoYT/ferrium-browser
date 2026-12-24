@@ -10,6 +10,9 @@ Notable changes to Ferrium are listed here. The format follows
 
 - Tabs can be moved: drag them, or press Ctrl+Shift+Page Up and Ctrl+Shift+Page Down (⌃⇧Page Up and
   ⌃⇧Page Down on macOS).
+- A choice of search engines for the address bar and the start page: DuckDuckGo, Bing, Brave Search, Ecosia,
+  Google, Qwant and Startpage. It is in the new "Settings" next to the bookmarks and history, which Ctrl+,
+  (⌘, on macOS) opens, too.
 
 ## [0.2.0] - 2026-12-24
 

@@ -105,14 +105,14 @@
 
   /* Ferrium gives the toolbar the whole window while this is shown. */
   #panel { display: flex; flex-direction: column; align-items: center; height: calc(100vh - 82px); padding: 0 24px; }
-  #panel > * { width: 100%; max-width: 760px; }
-  #panel header { display: flex; align-items: center; gap: 12px; padding: 20px 0 12px; }
-  #panel header div { flex: 1; display: flex; gap: 4px; }
+  #panel > * { width: 100%; max-width: 800px; }
+  #panel header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 20px 0 12px; }
+  #panel header div { flex: 1 0 auto; display: flex; gap: 4px; }
   #panel header div button { width: auto; padding: 0 12px; color: var(--muted); font-size: 18px; font-weight: 600; }
   #panel header div button[aria-pressed=true] { color: var(--text); }
   #clear, #enable { width: auto; padding: 0 12px; }
   #search {
-    width: 260px; height: 32px; padding: 0 14px; border: 0; border-radius: 16px; outline: 0;
+    flex: 1 1 140px; min-width: 0; max-width: 260px; height: 32px; padding: 0 14px; border: 0; border-radius: 16px; outline: 0;
     background: var(--field); color: inherit; font: inherit; -webkit-user-select: text; user-select: text;
   }
   #search:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
@@ -126,12 +126,16 @@
   #items .open span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #items .open span + span { color: var(--muted); font-size: 12px; }
   #empty { padding: 24px 12px; color: var(--muted); }
-  #panel.blocking { overflow-y: auto; }
-  #panel.blocking #items { flex: none; padding: 0; overflow: visible; }
-  #panel.blocking #empty { padding: 0 12px 24px; }
-  #blocker { padding: 0 12px; }
-  #blocker h2 { margin: 12px 0 4px; font-size: 14px; }
-  #blocker p { margin: 0 0 8px; color: var(--muted); }
+  #panel.scrolling { overflow-y: auto; }
+  #panel.scrolling #items { flex: none; padding: 0; overflow: visible; }
+  #panel.scrolling #empty { padding: 0 12px 24px; }
+  #blocker, #engines { padding: 0 12px; }
+  #engines { margin: 0; border: 0; }
+  #blocker h2, #engines legend { margin: 12px 0 4px; padding: 0; font-size: 14px; font-weight: 600; }
+  #blocker p, #engines p { margin: 0 0 8px; color: var(--muted); }
+  #engines label { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; border-radius: 8px; }
+  #engines label:hover { background: var(--hover); }
+  #engines input { margin: 0; accent-color: var(--accent); }
   #rules, #list {
     width: 100%; padding: 8px 14px; border: 0; border-radius: 8px; outline: 0; background: var(--field);
     color: inherit; font: inherit; -webkit-user-select: text; user-select: text;
@@ -169,21 +173,27 @@
     <button id="stop" type="button" aria-label="Close" title="Close (Esc)"><svg viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
   </form>
   <span id="notice" role="status" hidden></span>
-  <button id="lists" aria-label="Bookmarks, history and ad blocking"><svg viewBox="0 0 16 16"><path d="M3 3h10M3 8h10M3 13h10"/></svg></button>
+  <button id="lists" aria-label="Bookmarks, history, ad blocking and settings"><svg viewBox="0 0 16 16"><path d="M3 3h10M3 8h10M3 13h10"/></svg></button>
 </div>
 <ul id="suggestions" role="listbox" aria-label="Suggestions" hidden></ul>
-<div id="panel" role="region" aria-label="Bookmarks, history and ad blocking" hidden>
+<div id="panel" role="region" aria-label="Bookmarks, history, ad blocking and settings" hidden>
   <header>
     <div>
       <button id="bookmarks">Bookmarks</button>
       <button id="history">History</button>
       <button id="adBlocking">Ad blocking</button>
+      <button id="settings">Settings</button>
     </div>
     <button id="clear">Clear history</button>
     <button id="enable"></button>
     <input id="search" type="search" aria-label="Search" placeholder="Search" autocomplete="off" spellcheck="false">
     <button id="close" aria-label="Close" title="Close (Esc)"><svg viewBox="0 0 16 16"><path d="m3 3 10 10M13 3 3 13"/></svg></button>
   </header>
+  <fieldset id="engines" hidden>
+    <legend>Search engine</legend>
+    <p>For the address bar and the start page.</p>
+    <div></div>
+  </fieldset>
   <div id="blocker" hidden>
     <h2>My rules</h2>
     <p>One per line, in the format of uBlock Origin. The target in the address bar adds rules for elements you click.</p>
@@ -213,6 +223,7 @@
     bookmarks: "No bookmarks yet. The star in the address bar adds the page you are on.",
     history: "No visited pages yet.",
     adBlocking: "None yet. The shield in the address bar allows ads on the site you are on.",
+    settings: "",
   };
   let state;
   // The place of the active tab.
@@ -356,10 +367,26 @@
     for (const name in panels) $(name).ariaPressed = String(name === panel);
     $("clear").hidden = panel !== "history";
     $("enable").hidden = $("blocker").hidden = panel !== "adBlocking";
-    $("panel").classList.toggle("blocking", panel === "adBlocking");
+    $("panel").classList.toggle("scrolling", panel === "adBlocking" || panel === "settings");
+    $("search").hidden = panel === "settings";
+    $("engines").hidden = panel !== "settings";
     askToClear(false);
     if (panel) $("search").focus();
   }
+
+  window.showSettings = ({ search, engines }) => {
+    $("engines").querySelector("div").replaceChildren(...engines.map(([id, name]) => {
+      const label = document.createElement("label");
+      const choice = document.createElement("input");
+      choice.type = "radio";
+      choice.name = "engine";
+      choice.checked = id === search;
+      choice.onchange = () => send("setSearchEngine", id);
+      label.append(choice, name);
+      return label;
+    }));
+    $("engines").querySelector(":checked").focus();
+  };
 
   let clearTimer;
   function askToClear(ask) {
@@ -527,7 +554,8 @@
   $("new").title = hint("New tab", "Ctrl+T", "⌘T");
   $("back").title = hint("Back", "Alt+Left", "⌘[");
   $("forward").title = hint("Forward", "Alt+Right", "⌘]");
-  $("lists").title = "Bookmarks, history and ad blocking";
+  $("lists").title = "Bookmarks, history, ad blocking and settings";
+  $("settings").title = hint("Settings", "Ctrl+,", "⌘,");
   $("bookmarks").title = hint("Bookmarks", "Ctrl+Shift+O", "⌥⌘B");
   $("history").title = hint("History", "Ctrl+H", "⌘Y");
 

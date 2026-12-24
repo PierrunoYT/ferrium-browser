@@ -188,14 +188,17 @@ class App:
             key = {"address": 'keystroke "l"', "back": 'keystroke "["', "forward": 'keystroke "]"',
                    "reload": 'keystroke "r"', "close tab": 'keystroke "w"', "quit": 'keystroke "q"',
                    "new tab": 'keystroke "t"', "first tab": 'keystroke "1"', "second tab": 'keystroke "2"',
-                   "last tab": 'keystroke "9"', "move left": "key code 116", "move right": "key code 121"}[action]
+                   "last tab": 'keystroke "9"', "settings": 'keystroke ","', "move left": "key code 116", "move right": "key code 121"}[action]
             held = "{control down, shift down}" if action.startswith("move") else "command down"
             self.script(f"{key} using {held}")
         else:
             output("xdotool", "key", {"address": "ctrl+l", "back": "alt+Left", "forward": "alt+Right",
                                       "reload": "F5", "close tab": "ctrl+w", "new tab": "ctrl+t",
                                       "first tab": "ctrl+1", "second tab": "ctrl+2", "last tab": "ctrl+9",
-                                      "move left": "ctrl+shift+Prior", "move right": "ctrl+shift+Next"}[action])
+                                      "settings": "ctrl+comma", "move left": "ctrl+shift+Prior", "move right": "ctrl+shift+Next"}[action])
+
+    def arrow_down(self):
+        self.script("key code 125") if MAC else output("xdotool", "key", "Down")
 
     def go(self, address):
         self.press("address")
@@ -435,6 +438,24 @@ def test_moves_tabs():
     app.start()
     wait_title("red")
     check_tabs("green", "blue", "red")
+
+
+def saved(name):
+    """What a file in the profile contains."""
+    file = app.profile / name
+    return file.read_text() if file.exists() else ""
+
+
+def test_searches_with_the_chosen_engine():
+    app.start_anew()
+    app.press("settings")
+    time.sleep(1)
+    # The chosen engine has the keyboard. This chooses the next one.
+    app.arrow_down()
+    wait_for("the search engine was not saved", lambda: '"bing"' in saved("settings.json"))
+    app.go("ferret")
+    # Ferrium saves the address before the site answers.
+    wait_for("the search went elsewhere", lambda: "https://www.bing.com/search?q=ferret" in saved("session.json"))
 
 
 def test_keeps_the_notice_after_a_restart():

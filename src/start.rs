@@ -6,12 +6,12 @@
 
 use std::sync::LazyLock;
 
-use crate::bookmarks::Bookmark;
+use crate::{bookmarks::Bookmark, settings::SearchEngine};
 
 /// Stands for the start page wherever Ferrium keeps an address. No website can have it.
 pub const START: &str = "ferrium:start";
 
-/// The address contains the whole page, except for the bookmarks. Unlike HTML loaded without an address, it
+/// The address contains the whole page, except for what `script` adds. Unlike HTML loaded without an address, it
 /// can be reloaded and returned to. Everything special is escaped, so that the engines report the address
 /// unchanged.
 pub static ADDRESS: LazyLock<String> = LazyLock::new(|| {
@@ -28,11 +28,21 @@ pub fn recognize(url: String) -> String {
     if is_start { START.to_owned() } else { url }
 }
 
-/// Shows the bookmarks on the start page. Does nothing on any other page, should the tab have moved on.
-pub fn bookmarks_script(bookmarks: &[Bookmark]) -> String {
+/// Shows the bookmarks on the start page, and makes it use the search engine. They are not in the page
+/// itself, whose address would then change with them. Does nothing on any other page, should the tab have
+/// moved on.
+pub fn script(bookmarks: &[Bookmark], engine: SearchEngine) -> String {
     let json = |text: &str| serde_json::to_string(text).expect("text is serializable");
     let (address, items) = (json(&ADDRESS), json(&items(bookmarks)));
-    format!("if (location.href === {address}) document.getElementById('bookmarks').innerHTML = {items};")
+    let (action, parameter) = engine.address();
+    let (action, parameter) = (json(action), json(parameter));
+    format!(
+        "if (location.href === {address}) {{
+          document.getElementById('bookmarks').innerHTML = {items};
+          document.getElementById('search').action = {action};
+          document.getElementById('query').name = {parameter};
+        }}"
+    )
 }
 
 fn items(bookmarks: &[Bookmark]) -> String {

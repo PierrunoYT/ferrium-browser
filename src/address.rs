@@ -6,16 +6,16 @@ use std::{borrow::Cow, net::Ipv4Addr};
 
 use url::{Host, Position, Url};
 
-const SEARCH: &str = "https://duckduckgo.com/";
+use crate::settings::SearchEngine;
 
 /// Turns address bar input into a URL to load: an address if it looks like one, otherwise a search.
 /// Returns `None` for blank input.
-pub fn resolve(input: &str) -> Option<String> {
+pub fn resolve(input: &str, engine: SearchEngine) -> Option<String> {
     let input = input.trim();
     if input.is_empty() {
         return None;
     }
-    let url = explicit_url(input).or_else(|| guessed_url(input)).unwrap_or_else(|| search(input));
+    let url = explicit_url(input).or_else(|| guessed_url(input)).unwrap_or_else(|| search(input, engine));
     Some(if cfg!(target_os = "macos") { escape_strictly(&url) } else { url.into() })
 }
 
@@ -116,17 +116,28 @@ fn guessed_url(input: &str) -> Option<Url> {
     Some(url)
 }
 
-fn search(query: &str) -> Url {
-    Url::parse_with_params(SEARCH, [("q", query)]).expect("search URL is valid")
+fn search(query: &str, engine: SearchEngine) -> Url {
+    let (address, parameter) = engine.address();
+    Url::parse_with_params(address, [(parameter, query)]).expect("search URL is valid")
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{escape_strictly, resolve, same_origin};
+    use super::{SearchEngine, escape_strictly, resolve, same_origin};
 
     #[track_caller]
     fn check(input: &str, expected: &str) {
-        assert_eq!(resolve(input).as_deref(), Some(expected), "input: {input}");
+        assert_eq!(resolve(input, SearchEngine::default()).as_deref(), Some(expected), "input: {input}");
+    }
+
+    #[test]
+    fn searches_with_the_chosen_engine() {
+        for engine in SearchEngine::ALL {
+            let (address, parameter) = engine.address();
+            let expected = format!("{address}?{parameter}=a+%26+b");
+            assert_eq!(resolve("a & b", engine), Some(expected));
+            assert_eq!(resolve("example.com", engine).unwrap(), "https://example.com/");
+        }
     }
 
     #[test]
@@ -192,7 +203,7 @@ mod tests {
 
     #[test]
     fn ignores_blank_input() {
-        assert_eq!(resolve("  "), None);
+        assert_eq!(resolve("  ", SearchEngine::default()), None);
     }
 
     #[test]

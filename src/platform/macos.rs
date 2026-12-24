@@ -194,6 +194,8 @@ fn menu(commands: &mut Vec<(MenuId, Command)>) -> muda::Result<Menu> {
         &[
             &PredefinedMenuItem::about(None, None),
             &separator(),
+            &item("Settings…", cmd, Code::Comma, Command::TogglePanel(Panel::Settings)),
+            &separator(),
             &PredefinedMenuItem::hide(None),
             &PredefinedMenuItem::hide_others(None),
             &PredefinedMenuItem::show_all(None),

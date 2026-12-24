@@ -36,8 +36,9 @@ Ferrium is one of the open-source desktop apps from [Pierruno](https://pierruno.
 
 - **Tabs.** Open, close, move and switch tabs with the mouse or the keyboard. Ferrium reopens your tabs when
   it starts, and brings back a tab you closed.
-- **One box for addresses and searches.** Type an address to open it, or anything else to search
-  DuckDuckGo. Local servers such as `localhost:3000` and files such as `C:\page.html` or
+- **One box for addresses and searches.** Type an address to open it, or anything else to search the web
+  with DuckDuckGo, or with Bing, Brave Search, Ecosia, Google, Qwant or Startpage if you choose one in the
+  settings. Local servers such as `localhost:3000` and files such as `C:\page.html` or
   `/home/me/page.html` work too.
 - **Bookmarks.** The star in the address bar keeps a page. Your bookmarks are in a list that you can search,
   and those of websites are on the start page too.
@@ -144,6 +145,7 @@ later ones.
 | Ctrl+D | ⌘D | Add or remove a bookmark |
 | Ctrl+Shift+O | ⌥⌘B | Show bookmarks |
 | Ctrl+H | ⌘Y | Show history |
+| Ctrl+, | ⌘, | Show settings |
 | Ctrl+Plus, Ctrl+Minus, Ctrl+0 | ⌘+, ⌘−, ⌘0 | Zoom in, out, reset |
 | Ctrl+P | ⌘P | Print |
 | F11 | ⌃⌘F | Fullscreen |
@@ -159,7 +161,7 @@ Uninstalling Ferrium keeps them. To erase them, close Ferrium and delete them.
 | macOS | `Application Support/dev.pierruno.ferrium`, `WebKit/dev.pierruno.ferrium`, `Caches/dev.pierruno.ferrium` and `HTTPStorages/dev.pierruno.ferrium.binarycookies` in `~/Library` |
 | Linux | `$XDG_DATA_HOME/ferrium`, or `~/.local/share/ferrium` if `XDG_DATA_HOME` is not set |
 
-Searches use DuckDuckGo. The start page contacts nobody until you search. On Windows, SmartScreen, a Microsoft service, checks
+Searches use DuckDuckGo, unless you choose another search engine. The start page contacts nobody until you search. On Windows, SmartScreen, a Microsoft service, checks
 sites and downloads for known threats. While ad blocking is on, Ferrium checks for new filter lists every day,
 at ublockorigin.github.io, malware-filter.gitlab.io and pgl.yoyo.org, and for the lists you added at their
 addresses. The menu button next to the address bar leads to the switch that turns it off.
@@ -181,6 +183,7 @@ cargo test
 | `src/session.rs` | Keeping the open tabs for the next start |
 | `src/bookmarks.rs` | Bookmarks |
 | `src/history.rs` | Visited pages, and suggestions for the address bar |
+| `src/settings.rs` | Settings, such as the search engine |
 | `src/blocker.rs` | Ad blocking: settings and filter lists |
 | `src/directives.rs` | Conditions in filter lists |
 | `src/engine.rs`, `src/page.js`, `src/policy.js`, `src/watcher.js` | What the ad blocker runs inside pages |

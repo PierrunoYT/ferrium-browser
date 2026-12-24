@@ -16,6 +16,7 @@ mod history;
 mod platform;
 mod profile;
 mod session;
+mod settings;
 mod start;
 
 use std::{
@@ -33,6 +34,7 @@ use history::History;
 use profile::Search;
 use serde::{Deserialize, Serialize};
 use session::{SavedTab, Session, SessionFile};
+use settings::{SearchEngine, SettingsFile};
 use start::START;
 use tao::{
     dpi::LogicalSize,
@@ -110,6 +112,7 @@ enum Command {
     RemoveList(String),
     /// Lets the user click an element of the page to hide it from now on, or stops that.
     PickElement,
+    SetSearchEngine(SearchEngine),
     OpenInNewTab(String),
     /// Asks for pages that fit the text in the address bar.
     Suggest(String),
@@ -152,6 +155,15 @@ enum Panel {
     Bookmarks,
     History,
     AdBlocking,
+    Settings,
+}
+
+/// What the panel for the settings shows.
+#[derive(Serialize)]
+struct ShellSettings {
+    search: SearchEngine,
+    /// All search engines with their names.
+    engines: [(SearchEngine, &'static str); SearchEngine::ALL.len()],
 }
 
 /// The part of the panel for the ad blocker that is not a list of sites.
@@ -376,7 +388,8 @@ impl TabFactory {
 
     /// Makes a tab that loads its page when it is selected.
     fn restore(&self, tab: &SavedTab) -> Tab {
-        let pending = address::resolve(&tab.url);
+        // This is an address, so it is not searched.
+        let pending = address::resolve(&tab.url, SearchEngine::default());
         Tab {
             id: self.new_id(),
             page: None,
@@ -498,6 +511,7 @@ struct App {
     session: Option<SessionFile>,
     bookmarks: Bookmarks,
     history: History,
+    settings: SettingsFile,
     /// Covers the page while it is shown.
     panel: Option<Panel>,
     picker: Option<Picker>,
@@ -562,6 +576,7 @@ impl App {
             closed_tabs: Vec::new(),
             session,
             history: History::open(&folder),
+            settings: SettingsFile::open(&folder),
             panel: None,
             picker: None,
             suggestions_height: 0.0,
@@ -589,8 +604,9 @@ impl App {
         #[cfg(windows)]
         let arguments = arguments
             .chain(reopen.iter().flat_map(|(addresses, _)| addresses.lines().map(str::to_owned)));
+        let engine = app.settings.get().search;
         let urls: Vec<String> =
-            arguments.filter_map(|argument| address::resolve(&argument)).collect();
+            arguments.filter_map(|argument| address::resolve(&argument, engine)).collect();
         let mut active = 0;
         if let Some(session) = &app.session {
             let Session { tabs, active: last } = session.saved();
@@ -732,8 +748,15 @@ impl App {
         self.render()?;
         if panel == Panel::AdBlocking {
             self.show_blocker_settings()?;
+        } else if panel == Panel::Settings {
+            self.show_settings()?;
         }
         self.fill_panel("")
+    }
+
+    fn show_settings(&self) -> wry::Result<()> {
+        let engines = SearchEngine::ALL.map(|engine| (engine, engine.name()));
+        self.call_shell("showSettings", &ShellSettings { search: self.settings.get().search, engines })
     }
 
     fn show_blocker_settings(&self) -> wry::Result<()> {
@@ -850,7 +873,7 @@ impl App {
                 let sites = allowed_sites.iter().filter(|site| search.matches(site, ""));
                 sites.map(|site| PanelItem { title: site, url: site, time: None }).collect()
             }
-            None => return Ok(()),
+            Some(Panel::Settings) | None => return Ok(()),
         };
         self.call_shell("showItems", &items)
     }
@@ -948,16 +971,29 @@ impl App {
             return self.notify("Could not save the bookmarks");
         }
         for tab in &self.tabs {
-            self.show_bookmarks(tab)?;
+            self.fill_start_page(tab)?;
         }
         self.render()
     }
 
-    /// Lists the bookmarks if the tab shows the start page.
-    fn show_bookmarks(&self, tab: &Tab) -> wry::Result<()> {
+    /// Also brings the start pages up to date.
+    fn set_search_engine(&mut self, engine: SearchEngine) -> wry::Result<()> {
+        if let Err(error) = self.settings.change(|settings| settings.search = engine) {
+            eprintln!("ferrium: cannot save the settings: {error}");
+            self.show_settings()?;
+            return self.notify("Could not save the settings");
+        }
+        for tab in &self.tabs {
+            self.fill_start_page(tab)?;
+        }
+        Ok(())
+    }
+
+    /// Lists the bookmarks and sets the search engine if the tab shows the start page.
+    fn fill_start_page(&self, tab: &Tab) -> wry::Result<()> {
         match &tab.page {
             Some(Page { webview, .. }) if tab.url == START => {
-                webview.evaluate_script(&start::bookmarks_script(self.bookmarks.list()))
+                webview.evaluate_script(&start::script(self.bookmarks.list(), self.settings.get().search))
             }
             _ => Ok(()),
         }
@@ -1016,7 +1052,7 @@ impl App {
                             }
                         }
                         self.record_visit(index, true);
-                        self.show_bookmarks(&self.tabs[index])?;
+                        self.fill_start_page(&self.tabs[index])?;
                     }
                     self.render()?;
                 }
@@ -1191,7 +1227,7 @@ impl App {
                 }
             }
             Command::Navigate(input) => {
-                if let Some(url) = address::resolve(&input) {
+                if let Some(url) = address::resolve(&input, self.settings.get().search) {
                     page.load_url(&url)?;
                     self.tabs[self.active].pending = Some(url);
                     self.focus_page()?;
@@ -1235,7 +1271,7 @@ impl App {
                 Some(Panel::Bookmarks) => self.change_bookmarks(|bookmarks| bookmarks.remove(&url))?,
                 Some(Panel::History) => self.change_history(|history| history.remove(&url))?,
                 Some(Panel::AdBlocking) => self.change_blocking(self.factory.blocker.remove_site(&url))?,
-                None => {}
+                Some(Panel::Settings) | None => {}
             },
             Command::ToggleBlocking => {
                 let blocker = &self.factory.blocker;
@@ -1273,6 +1309,7 @@ impl App {
                 self.show_blocker_settings()?;
             }
             Command::PickElement => self.toggle_picker()?,
+            Command::SetSearchEngine(engine) => self.set_search_engine(engine)?,
             Command::ClearHistory => {
                 self.change_history(History::clear)?;
                 self.call_shell("refreshPanel", &())?;
@@ -1306,7 +1343,7 @@ impl App {
                 self.focus_page()?;
             }
             Command::OpenInNewTab(input) => {
-                if let Some(url) = address::resolve(&input) {
+                if let Some(url) = address::resolve(&input, self.settings.get().search) {
                     self.open_tab(Some(&url))?;
                 }
             }

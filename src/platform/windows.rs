@@ -234,6 +234,7 @@ fn key(key: VIRTUAL_KEY) -> Option<Key> {
         VK_RIGHT => Key::Right,
         VK_PRIOR => Key::PageUp,
         VK_NEXT => Key::PageDown,
+        VK_OEM_COMMA => Key::Char(','),
         // Letters and digits have the code of their upper-case ASCII character.
         VIRTUAL_KEY(code @ (0x30..=0x39 | 0x41..=0x5A)) => {
             Key::Char(char::from(code as u8).to_ascii_lowercase())
