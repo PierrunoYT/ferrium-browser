@@ -26,7 +26,7 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSApplication, NSEventType, NSTextField,
-    NSWindow, NSWorkspace,
+    NSWindow, NSWindowOrderingMode, NSWorkspace,
 };
 use objc2_foundation::{
     NSBundle, NSDictionary, NSError, NSKeyValueObservingOptions, NSObjectNSKeyValueObserverRegistration,
@@ -127,19 +127,25 @@ impl Host {
     pub fn build_tab(
         &self,
         window: &Window,
-        _shell: &WebView,
+        shell: &WebView,
         mut builder: WebViewBuilder,
         opener: Option<Opener>,
     ) -> wry::Result<WebView> {
         if let Some(opener) = opener {
             builder = builder.with_webview_configuration(opener.target_configuration);
         }
-        builder
+        let tab = builder
             .with_user_agent(USER_AGENT)
             // By default, wry gives every site the camera and microphone without asking.
             .with_permission_handler(|_| PermissionResponse::Default)
             .with_bounds(page_bounds(window, true))
-            .build_as_child(window)
+            .build_as_child(window)?;
+        // Suggestions of the address bar cover the page, so the shell has to be in front.
+        let (front, back) = (shell.webview(), tab.webview());
+        if let Some(parent) = unsafe { back.superview() } {
+            parent.addSubview_positioned_relativeTo(&back, NSWindowOrderingMode::Below, Some(&front));
+        }
+        Ok(tab)
     }
 
     /// The commands chosen in the menu bar, or with its shortcuts, since the last call.
@@ -230,6 +236,8 @@ fn menu(commands: &mut Vec<(MenuId, Command)>) -> muda::Result<Menu> {
         &[
             &item("Back", cmd, Code::BracketLeft, Command::Back),
             &item("Forward", cmd, Code::BracketRight, Command::Forward),
+            &separator(),
+            &item("Show History", cmd, Code::KeyY, Command::TogglePanel(Panel::History)),
         ],
     )?;
     let bookmarks = Submenu::with_items(
@@ -527,6 +535,10 @@ define_class!(
                 .objectForKey(unsafe { NSURLErrorFailingURLErrorKey })
                 .and_then(|url| url.downcast::<NSURL>().ok());
             if let Some(address) = address {
+                if let Some(url) = address.absoluteString() {
+                    let NavigationDelegateIvars { id, proxy, .. } = self.ivars();
+                    let _ = proxy.send_event(UserEvent::Failed(*id, url.to_string()));
+                }
                 show_page_error(webview, &address, &error.localizedDescription().to_string());
             }
         }

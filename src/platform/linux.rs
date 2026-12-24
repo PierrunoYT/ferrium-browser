@@ -98,7 +98,7 @@ pub fn enable_sandbox(builder: WebViewBuilder) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// The containers for the toolbar and the pages, one above the other.
+/// The containers for the toolbar and the pages. The toolbar is in front, as its suggestions cover the page.
 pub struct Host {
     shell: gtk::Box,
     pages: gtk::Box,
@@ -114,10 +114,13 @@ impl Host {
         let shell = gtk::Box::new(gtk::Orientation::Vertical, 0);
         shell.set_size_request(-1, SHELL_HEIGHT as i32);
         let pages = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        content.pack_start(&shell, false, true, 0);
-        content.pack_start(&pages, true, true, 0);
-        shell.show();
-        pages.show();
+        pages.set_margin_top(SHELL_HEIGHT as i32);
+        shell.set_valign(gtk::Align::Start);
+        let overlay = gtk::Overlay::new();
+        overlay.add(&pages);
+        overlay.add_overlay(&shell);
+        content.pack_start(&overlay, true, true, 0);
+        overlay.show_all();
 
         // The window sees keys before the webview that has the keyboard.
         let proxy = proxy.clone();
@@ -182,20 +185,21 @@ pub fn popup_response(tab: &WebView) -> NewWindowResponse {
     NewWindowResponse::Create { webview: tab.webview() }
 }
 
-/// GTK sizes the webviews itself; only the space of what is hidden has to go to the other one.
+/// GTK sizes the webviews itself, given the height of the toolbar.
 pub fn layout(
     _window: &Window,
     shell: &WebView,
     page: &WebView,
     shell_visible: bool,
-    shell_covers_page: bool,
+    shell_height: Option<f64>,
 ) -> wry::Result<()> {
     if let Some(container) = shell.webview().parent() {
         container.set_visible(shell_visible);
-        container.set_vexpand(shell_covers_page);
+        container.set_valign(if shell_height.is_some() { gtk::Align::Start } else { gtk::Align::Fill });
+        container.set_size_request(-1, shell_height.unwrap_or(SHELL_HEIGHT).round() as i32);
     }
     if let Some(container) = page.webview().parent() {
-        container.set_visible(!shell_covers_page);
+        container.set_margin_top(if shell_visible { SHELL_HEIGHT as i32 } else { 0 });
     }
     Ok(())
 }
@@ -250,6 +254,12 @@ pub fn attach_tab(
                 url::Url::parse(&url).ok().and_then(|url| url.host_str().map(str::to_owned));
             let _ = events.send_event(UserEvent::Committed(id, url.into()));
         }
+    });
+    let events = proxy.clone();
+    webview.connect_load_failed(move |_, _, url, _| {
+        let _ = events.send_event(UserEvent::Failed(id, url.to_owned()));
+        // WebKitGTK shows the error.
+        false
     });
     if let Some(history) = webview.back_forward_list() {
         let changed = sender(UserEvent::Changed);

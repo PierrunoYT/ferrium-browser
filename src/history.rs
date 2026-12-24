@@ -1,0 +1,263 @@
+// Copyright (C) 2026 PierrunoYT
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Additional permission under GPLv3 section 7: see LICENSE-EXCEPTION.md.
+
+//! The visited pages, kept in the browser profile.
+
+use std::{
+    collections::HashMap,
+    fs::{self, OpenOptions},
+    io::{self, Write},
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+use crate::{
+    bookmarks::Bookmark,
+    profile::{Search, replace_file},
+};
+
+const MAX_PAGES: usize = 10_000;
+const MAX_SUGGESTIONS: usize = 8;
+/// How long after a visit a new title still belongs to it. Some pages keep changing theirs.
+const TITLE_SECONDS: u64 = 10;
+const WEEK: f64 = 7.0 * 24.0 * 60.0 * 60.0;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VisitedPage {
+    pub url: String,
+    pub title: String,
+    /// The last visit, in seconds since 1970.
+    pub time: u64,
+    visits: u32,
+}
+
+/// The file has one page per line. A visit adds a line, which replaces the earlier ones of that page.
+pub struct History {
+    path: PathBuf,
+    /// The last one was visited last.
+    pages: Vec<VisitedPage>,
+}
+
+impl History {
+    pub fn open(folder: &Path) -> Self {
+        let path = folder.join("history.jsonl");
+        let (mut pages, untidy) = read(&path).unwrap_or_else(|error| {
+            eprintln!("ferrium: cannot read the history: {error}");
+            Default::default()
+        });
+        pages.drain(..pages.len().saturating_sub(MAX_PAGES));
+        if untidy
+            && let Err(error) = write(&path, &pages)
+        {
+            eprintln!("ferrium: cannot tidy the history: {error}");
+        }
+        Self { path, pages }
+    }
+
+    pub fn visit(&mut self, url: &str, title: &str) -> io::Result<()> {
+        let url = without_password(url);
+        let index = self.pages.iter().rposition(|page| page.url == url);
+        let visits = index.map_or(0, |index| self.pages.remove(index).visits);
+        self.add(VisitedPage { url, title: title.to_owned(), time: now(), visits: visits.saturating_add(1) })
+    }
+
+    /// Corrects the title of a page that was visited just now.
+    pub fn set_title(&mut self, url: &str, title: &str) -> io::Result<()> {
+        let url = without_password(url);
+        let recent = now().saturating_sub(TITLE_SECONDS);
+        let index = self.pages.iter().rposition(|page| page.url == url).filter(|index| {
+            let page = &self.pages[*index];
+            page.time >= recent && page.title != title
+        });
+        let Some(index) = index else { return Ok(()) };
+        let page = self.pages.remove(index);
+        self.add(VisitedPage { title: title.to_owned(), ..page })
+    }
+
+    fn add(&mut self, page: VisitedPage) -> io::Result<()> {
+        let mut line = serde_json::to_vec(&page)?;
+        line.push(b'\n');
+        self.pages.push(page);
+        OpenOptions::new().create(true).append(true).open(&self.path)?.write_all(&line)
+    }
+
+    pub fn remove(&mut self, url: &str) -> io::Result<()> {
+        // Another running Ferrium may have added pages.
+        let (mut pages, _) = read(&self.path)?;
+        pages.retain(|page| page.url != url);
+        write(&self.path, &pages)?;
+        self.pages = pages;
+        Ok(())
+    }
+
+    pub fn clear(&mut self) -> io::Result<()> {
+        write(&self.path, &[])?;
+        self.pages.clear();
+        Ok(())
+    }
+
+    /// The matching pages, starting with the last visit.
+    pub fn search(&self, search: &Search) -> impl Iterator<Item = &VisitedPage> {
+        self.pages.iter().rev().filter(|page| search.matches(&page.title, &page.url))
+    }
+
+    /// The best pages for what the user has typed in the address bar so far.
+    pub fn suggest(&self, input: &str, bookmarks: &[Bookmark]) -> Vec<Bookmark> {
+        let input = input.trim().to_lowercase();
+        if input.is_empty() {
+            return Vec::new();
+        }
+        let input = short(&input);
+        let (search, now) = (Search::new(input), now());
+        let starts = |url: &str| short(url).starts_with(input);
+        let mut found: HashMap<&str, (&str, bool, f64)> = HashMap::new();
+        for VisitedPage { url, title, time, visits } in self.search(&search) {
+            let weeks = now.saturating_sub(*time) as f64 / WEEK;
+            found.insert(url, (title, starts(url), f64::from(*visits) / (1.0 + weeks)));
+        }
+        for Bookmark { title, url } in bookmarks {
+            if search.matches(title, url) {
+                found.entry(url).or_insert((title, starts(url), 0.0)).2 += 5.0;
+            }
+        }
+        let mut found: Vec<_> = found.into_iter().collect();
+        found.sort_by(|(a_url, (_, a_starts, a)), (b_url, (_, b_starts, b))| {
+            b_starts.cmp(a_starts).then(b.total_cmp(a)).then(a_url.cmp(b_url))
+        });
+        let best = found.into_iter().take(MAX_SUGGESTIONS);
+        best.map(|(url, (title, ..))| Bookmark { title: title.into(), url: url.into() }).collect()
+    }
+}
+
+/// What people type of an address.
+fn short(url: &str) -> &str {
+    let url = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")).unwrap_or(url);
+    url.strip_prefix("www.").unwrap_or(url)
+}
+
+fn without_password(url: &str) -> String {
+    match Url::parse(url) {
+        Ok(mut parsed) if !parsed.username().is_empty() || parsed.password().is_some() => {
+            // Only fails for addresses that cannot have a password.
+            let _ = parsed.set_password(None);
+            let _ = parsed.set_username("");
+            parsed.into()
+        }
+        _ => url.to_owned(),
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs())
+}
+
+/// Returns the pages from the first to the last visit, and whether the file should be written anew.
+fn read(path: &Path) -> io::Result<(Vec<VisitedPage>, bool)> {
+    let text = match fs::read_to_string(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        text => text?,
+    };
+    let mut pages = HashMap::new();
+    let mut lines = 0;
+    // The last line is incomplete if Ferrium was stopped while writing it. The next visit must not go there.
+    let incomplete = !text.is_empty() && !text.ends_with('\n');
+    for page in text.lines().filter_map(|line| serde_json::from_str::<VisitedPage>(line).ok()) {
+        lines += 1;
+        pages.insert(page.url.clone(), (lines, page));
+    }
+    let mut pages: Vec<_> = pages.into_values().collect();
+    pages.sort_by_key(|(line, _)| *line);
+    let untidy = incomplete || lines > 2 * pages.len();
+    Ok((pages.into_iter().map(|(_, page)| page).collect(), untidy))
+}
+
+fn write(path: &Path, pages: &[VisitedPage]) -> io::Result<()> {
+    let mut lines = Vec::new();
+    for page in pages {
+        serde_json::to_writer(&mut lines, page)?;
+        lines.push(b'\n');
+    }
+    replace_file(path, &lines)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let folder = std::env::temp_dir().join(format!("ferrium-{name}-{}", std::process::id()));
+            fs::create_dir_all(&folder).unwrap();
+            Self(folder)
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn found(history: &History, query: &str) -> Vec<String> {
+        history.search(&Search::new(query)).map(|page| page.title.clone()).collect()
+    }
+
+    #[test]
+    fn keeps_each_page_once_across_restarts() {
+        let folder = Folder::new("history");
+        let mut history = History::open(&folder.0);
+        history.visit("https://a.test/", "").unwrap();
+        history.set_title("https://a.test/", "First").unwrap();
+        history.visit("https://me:secret@b.test/", "Second").unwrap();
+        history.visit("https://a.test/", "First").unwrap();
+        // As if Ferrium stopped while it wrote.
+        let file = folder.0.join("history.jsonl");
+        OpenOptions::new().append(true).open(&file).unwrap().write_all(b"{\"url\":\"ht").unwrap();
+
+        let mut history = History::open(&folder.0);
+        assert_eq!(found(&history, ""), ["First", "Second"]);
+        assert_eq!(found(&history, "SECOND b.test"), ["Second"]);
+        assert_eq!(history.pages[1].visits, 2);
+        assert!(!fs::read_to_string(&file).unwrap().contains("secret"));
+
+        history.remove("https://a.test/").unwrap();
+        assert_eq!(found(&History::open(&folder.0), ""), ["Second"]);
+        history.clear().unwrap();
+        assert!(found(&History::open(&folder.0), "").is_empty());
+    }
+
+    #[test]
+    fn a_visit_after_an_incomplete_line_is_not_lost() {
+        let folder = Folder::new("history-line");
+        fs::write(folder.0.join("history.jsonl"), "{\"url\":\"ht").unwrap();
+        History::open(&folder.0).visit("https://a.test/", "First").unwrap();
+        History::open(&folder.0).visit("https://b.test/", "Second").unwrap();
+        assert_eq!(found(&History::open(&folder.0), ""), ["Second", "First"]);
+    }
+
+    #[test]
+    fn suggests_addresses_that_start_like_the_input_first() {
+        let folder = Folder::new("suggestions");
+        let mut history = History::open(&folder.0);
+        for _ in 0..9 {
+            history.visit("https://news.test/rust", "News about Rust").unwrap();
+        }
+        history.visit("https://www.rust.test/", "The language").unwrap();
+        history.visit("https://rust.test/book", "The book").unwrap();
+        history.visit("https://rust.test/book", "The book").unwrap();
+        let bookmark = Bookmark { title: "Rust game".into(), url: "https://game.test/".into() };
+        let suggest = |input: &str| -> Vec<String> {
+            let found = history.suggest(input, std::slice::from_ref(&bookmark));
+            found.into_iter().map(|page| page.title).collect()
+        };
+        assert_eq!(suggest("Rust"), ["The book", "The language", "News about Rust", "Rust game"]);
+        assert_eq!(suggest("https://www.rust.test/b"), ["The book"]);
+        assert!(suggest(" ").is_empty());
+    }
+}

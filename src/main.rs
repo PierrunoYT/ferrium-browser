@@ -9,6 +9,7 @@ compile_error!("Ferrium supports Windows, macOS and Linux");
 
 mod address;
 mod bookmarks;
+mod history;
 mod platform;
 mod profile;
 mod session;
@@ -21,6 +22,7 @@ use std::{
 };
 
 use bookmarks::{Bookmark, Bookmarks};
+use history::History;
 use profile::Search;
 use serde::{Deserialize, Serialize};
 use session::{SavedTab, Session, SessionFile};
@@ -34,11 +36,13 @@ use tao::{
 use wry::{WebContext, WebView, WebViewBuilder};
 
 const SHELL_PAGE: &str = include_str!("shell.html");
-/// Height of the tab strip and toolbar in logical pixels; must match `body` in `shell.html`.
+/// Height of the tab strip and toolbar in logical pixels; must match `#strip` and `#bar` in `shell.html`.
 const SHELL_HEIGHT: f64 = 82.0;
 const ZOOM_STEP: f64 = 1.1;
 /// How many closed tabs can be reopened.
 const MAX_CLOSED_TABS: usize = 25;
+/// How many visited pages the history shows. Searching finds the others.
+const MAX_SHOWN_PAGES: usize = 500;
 
 type TabId = u32;
 
@@ -75,7 +79,12 @@ enum Command {
     HidePanel,
     SearchPanel(String),
     RemoveItem(String),
+    ClearHistory,
     OpenInNewTab(String),
+    /// Asks for pages that fit the text in the address bar.
+    Suggest(String),
+    /// Shows that many logical pixels of suggestions below the toolbar, in front of the page.
+    ResizeSuggestions(f64),
 }
 
 /// A list that the toolbar can show in place of the page.
@@ -83,6 +92,15 @@ enum Command {
 #[serde(rename_all = "camelCase")]
 enum Panel {
     Bookmarks,
+    History,
+}
+
+#[derive(Serialize)]
+struct PanelItem<'a> {
+    title: &'a str,
+    url: &'a str,
+    /// The last visit, in seconds since 1970.
+    time: Option<u64>,
 }
 
 enum UserEvent {
@@ -91,6 +109,8 @@ enum UserEvent {
     Changed(TabId),
     Title(TabId, String),
     Loading(TabId, bool),
+    /// An error replaced the page at this address. Arrives before the tab stops loading.
+    Failed(TabId, String),
     /// A tab started to load this address.
     #[cfg(windows)]
     Navigating(TabId, String),
@@ -135,6 +155,10 @@ struct Tab {
     /// The address the user asked for, shown until the page replaces the previous one. It goes as soon
     /// as the tab does anything else, so that a page cannot stay on screen under this address.
     pending: Option<String>,
+    /// The page that the history has already.
+    visited: String,
+    /// The address of a page that could not be loaded, which the history leaves out.
+    failed: Option<String>,
     loading: bool,
     zoom: f64,
 }
@@ -237,6 +261,8 @@ impl TabFactory {
             title: String::new(),
             url: String::new(),
             pending: url.filter(|url| *url != START).map(Into::into),
+            visited: String::new(),
+            failed: None,
             loading: url.is_some(),
             zoom: 1.0,
         })
@@ -251,6 +277,8 @@ impl TabFactory {
             title: tab.title.clone(),
             url: if pending.is_none() { START.to_owned() } else { String::new() },
             pending,
+            visited: String::new(),
+            failed: None,
             loading: false,
             zoom: 1.0,
         }
@@ -352,8 +380,10 @@ struct App {
     /// `None` if another running Ferrium keeps its tabs there, or if the profile cannot be written.
     session: Option<SessionFile>,
     bookmarks: Bookmarks,
+    history: History,
     /// Covers the page while it is shown.
     panel: Option<Panel>,
+    suggestions_height: f64,
     factory: Rc<TabFactory>,
     active: usize,
     /// Whether the user put the browser in fullscreen.
@@ -409,7 +439,9 @@ impl App {
             tabs: Vec::new(),
             closed_tabs: Vec::new(),
             session,
+            history: History::open(&folder),
             panel: None,
+            suggestions_height: 0.0,
             factory: Rc::new(TabFactory {
                 shell,
                 host,
@@ -563,16 +595,52 @@ impl App {
     /// Lists what matches the query.
     fn fill_panel(&self, query: &str) -> wry::Result<()> {
         let search = Search::new(query);
-        let items: Vec<&Bookmark> = match self.panel {
+        let items: Vec<PanelItem> = match self.panel {
             Some(Panel::Bookmarks) => self
                 .bookmarks
                 .list()
                 .iter()
                 .filter(|bookmark| search.matches(&bookmark.title, &bookmark.url))
+                .map(|Bookmark { title, url }| PanelItem { title, url, time: None })
+                .collect(),
+            Some(Panel::History) => self
+                .history
+                .search(&search)
+                .take(MAX_SHOWN_PAGES)
+                .map(|page| PanelItem { title: &page.title, url: &page.url, time: Some(page.time) })
                 .collect(),
             None => return Ok(()),
         };
         self.call_shell("showItems", &items)
+    }
+
+    /// Adds the page on screen to the history, or corrects its title there.
+    fn record_visit(&mut self, index: usize) {
+        let tab = &mut self.tabs[index];
+        let Some(url) = tab.lasting_url().filter(|url| tab.failed.as_deref() != Some(*url)) else { return };
+        let saved = if tab.visited == url {
+            self.history.set_title(url, &tab.title)
+        } else {
+            let saved = self.history.visit(url, &tab.title);
+            tab.visited = url.to_owned();
+            saved
+        };
+        if let Err(error) = saved {
+            eprintln!("ferrium: cannot save the history: {error}");
+        }
+    }
+
+    fn change_history(
+        &mut self,
+        change: impl FnOnce(&mut History) -> std::io::Result<()>,
+    ) -> wry::Result<()> {
+        match change(&mut self.history) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                eprintln!("ferrium: cannot change the history: {error}");
+                self.notify("Could not change the history")
+            }
+        }
     }
 
     /// Also brings the start pages up to date.
@@ -627,6 +695,11 @@ impl App {
             UserEvent::Title(id, title) => {
                 if let Some(index) = self.position(id) {
                     self.tabs[index].title = title;
+                    // Sites that change the page without loading a new one give it a new title. Those that
+                    // only keep the address up to date, such as maps, would flood the history.
+                    if !self.tabs[index].loading {
+                        self.record_visit(index);
+                    }
                     self.render()?;
                 }
             }
@@ -638,8 +711,14 @@ impl App {
                         tab.pending = None;
                         #[cfg(not(windows))]
                         tab.update_url(&self.factory.start.borrow());
+                        self.record_visit(index);
                     }
                     self.render()?;
+                }
+            }
+            UserEvent::Failed(id, url) => {
+                if let Some(index) = self.position(id) {
+                    self.tabs[index].failed = Some(url);
                 }
             }
             #[cfg(not(windows))]
@@ -658,6 +737,8 @@ impl App {
                     let tab = &mut self.tabs[index];
                     tab.url = self.factory.start.borrow().recognize(url);
                     tab.pending = None;
+                    // The error itself arrives as a page at the address that failed.
+                    tab.failed.take_if(|failed| *failed != tab.url);
                     self.render()?;
                 }
             }
@@ -666,6 +747,7 @@ impl App {
                 if let Some(index) = self.position(id) {
                     let tab = &mut self.tabs[index];
                     tab.loading = true;
+                    tab.failed = None;
                     tab.pending.take_if(|pending| *pending != url);
                     self.render()?;
                 }
@@ -685,7 +767,9 @@ impl App {
             #[cfg(windows)]
             UserEvent::ShellCrashed => {
                 self.factory.shell.load_html(SHELL_PAGE)?;
+                self.suggestions_height = 0.0;
                 self.hide_panel()?;
+                self.layout()?;
             }
             #[cfg(windows)]
             UserEvent::EngineCrashed => {
@@ -731,6 +815,9 @@ impl App {
                 | Command::ToggleFullscreen
         ) {
             self.hide_panel()?;
+        }
+        if matches!(command, Command::Navigate(_) | Command::Reload) {
+            self.tabs[self.active].failed = None;
         }
         let count = self.tabs.len();
         let page = self.tabs[self.active].webview();
@@ -813,8 +900,20 @@ impl App {
             Command::SearchPanel(query) => self.fill_panel(&query)?,
             Command::RemoveItem(url) => match self.panel {
                 Some(Panel::Bookmarks) => self.change_bookmarks(|bookmarks| bookmarks.remove(&url))?,
+                Some(Panel::History) => self.change_history(|history| history.remove(&url))?,
                 None => {}
             },
+            Command::ClearHistory => {
+                self.change_history(History::clear)?;
+                self.call_shell("refreshPanel", &())?;
+            }
+            Command::Suggest(input) => {
+                self.call_shell("suggest", &self.history.suggest(&input, self.bookmarks.list()))?;
+            }
+            Command::ResizeSuggestions(height) => {
+                self.suggestions_height = height;
+                self.layout()?;
+            }
             Command::OpenInNewTab(input) => {
                 if let Some(url) = address::resolve(&input) {
                     self.open_tab(Some(&url))?;
@@ -873,7 +972,9 @@ impl App {
             return Ok(());
         }
         let page = self.tabs[self.active].webview();
-        platform::layout(window, shell, page, self.shell_visible(), self.panel.is_some())
+        // Without a height, the toolbar fills the window.
+        let height = self.panel.is_none().then_some(SHELL_HEIGHT + self.suggestions_height);
+        platform::layout(window, shell, page, self.shell_visible(), height)
     }
 
     fn apply_fullscreen(&self) -> wry::Result<()> {

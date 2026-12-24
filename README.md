@@ -41,6 +41,8 @@ Ferrium is one of the open-source desktop apps from [Pierruno](https://pierruno.
   `/home/me/page.html` work too.
 - **Bookmarks.** The star in the address bar keeps a page. Your bookmarks are on the start page and in a list
   that you can search.
+- **History.** Ferrium keeps the pages you visit, on your computer only, and suggests them while you type an
+  address. You can search the history, remove single pages or clear it.
 - **A start page of its own.** New tabs open a simple page with a search box, without loading a website.
 - **Sign-in popups that work.** Popups open as tabs and stay connected to the page that opened them.
   Popups you did not click for are blocked.
@@ -50,8 +52,8 @@ Ferrium is one of the open-source desktop apps from [Pierruno](https://pierruno.
 - **Light or dark.** The toolbar follows the system setting.
 - **Small.** The download is under 3 MB, because Ferrium uses the web engine of the system.
 
-A history page and ad blocking are not included yet. Finding text in a page works only on
-Windows so far, and websites cannot get your location on macOS.
+Ad blocking is not included yet. Finding text in a page works only on Windows so far, and websites cannot
+get your location on macOS.
 
 ## Requirements
 
@@ -136,13 +138,14 @@ later ones.
 | Ctrl+R, F5 | ⌘R | Reload |
 | Ctrl+D | ⌘D | Add or remove a bookmark |
 | Ctrl+Shift+O | ⌥⌘B | Show bookmarks |
+| Ctrl+H | ⌘Y | Show history |
 | Ctrl+Plus, Ctrl+Minus, Ctrl+0 | ⌘+, ⌘−, ⌘0 | Zoom in, out, reset |
 | Ctrl+P | ⌘P | Print |
 | F11 | ⌃⌘F | Fullscreen |
 
 ## Your data
 
-Cookies, cache, bookmarks, the addresses of your open tabs and other browsing data are stored in these places.
+Cookies, cache, bookmarks, history, your open tabs and other browsing data are stored in these places.
 Uninstalling Ferrium keeps them. To erase them, close Ferrium and delete them.
 
 | System | Location |
@@ -170,9 +173,10 @@ cargo test
 | `src/address.rs` | Deciding between an address and a search |
 | `src/session.rs` | Keeping the open tabs for the next start |
 | `src/bookmarks.rs` | Bookmarks |
+| `src/history.rs` | Visited pages, and suggestions for the address bar |
 | `src/profile.rs` | What the files in the browser profile share |
 | `src/start.rs` | Building the start page |
-| `src/shell.html` | Tab strip, toolbar and list of bookmarks |
+| `src/shell.html` | Tab strip, toolbar, suggestions, bookmarks and history |
 | `src/start.html` | Start page |
 | `build.rs` | Turning `assets/logo.svg` into the app icon |
 | `installer/` | Windows installer, macOS disk image and Debian package |

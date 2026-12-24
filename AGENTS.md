@@ -30,6 +30,7 @@ end the process yourself.
 |`src/address.rs`|Deciding between an address and a search|
 |`src/session.rs`|Keeping the open tabs for the next start|
 |`src/bookmarks.rs`|Bookmarks|
+|`src/history.rs`|Visited pages, and suggestions for the address bar|
 |`src/profile.rs`|What the files in the browser profile share|
 |`src/start.rs`|Building the start page|
 | `src/shell.html` | Tab strip and toolbar |
@@ -38,8 +39,8 @@ end the process yourself.
 | `installer/` | Windows installer, macOS disk image and Debian package |
 
 The toolbar is its own webview. It sends a `Command` as JSON to Rust, and Rust answers by calling
-`window.render(state)`. Rust owns all state. Lists such as the bookmarks belong to the toolbar too, which
-then covers the page, so that websites cannot reach them.
+`window.render(state)`. Rust owns all state. Bookmarks, history and suggestions belong to the toolbar too, so
+that websites cannot reach them. It is in front of the pages and becomes higher to show them.
 
 ## Rules that are easy to break
 
@@ -60,7 +61,7 @@ then covers the page, so that websites cannot reach them.
 - **On Linux, turn the sandbox on before the first page loads.** WebKitGTK leaves it off by default and
   aborts when it is changed later. Never fall back to running without it.
 - **On Linux, a closed page is reported by `destroy`, not `close`.** `wry` destroys the page first.
-- `SHELL_HEIGHT` in `main.rs` must equal the `body` height in `shell.html`.
+- `SHELL_HEIGHT` in `main.rs` must equal the heights of `#strip` and `#bar` in `shell.html` together.
 
 ## Testing the app
 

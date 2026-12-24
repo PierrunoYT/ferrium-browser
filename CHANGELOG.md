@@ -13,6 +13,9 @@ Notable changes to Ferrium are listed here. The format follows
 - Ferrium reopens your tabs when it starts. Each page loads when you go to its tab.
 - Bookmarks. The star in the address bar or Ctrl+D (⌘D on macOS) adds a page. The start page shows your
   bookmarks, and Ctrl+Shift+O (⌥⌘B on macOS) opens a list of them to search and remove them.
+- History. Ctrl+H (⌘Y on macOS) shows the pages you visited, to search, remove or clear them. It stays on
+  your computer.
+- The address bar suggests visited pages and bookmarks while you type. The arrow keys choose one.
 - Ctrl+Shift+T (⇧⌘T on macOS) reopens the tab you closed last, and then the ones before it.
 
 ### Changed

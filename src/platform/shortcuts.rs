@@ -48,6 +48,7 @@ pub fn shortcut(key: Key, modifiers: Modifiers) -> Option<Command> {
         (false, false, false, Function(11)) => Command::ToggleFullscreen,
         (true, false, false, Char('d')) => Command::ToggleBookmark,
         (true, true, false, Char('o')) => Command::TogglePanel(Panel::Bookmarks),
+        (true, false, false, Char('h')) => Command::TogglePanel(Panel::History),
         // WebView2 has its own zoom and print.
         (true, _, false, Char('+' | '=')) if cfg!(target_os = "linux") => Command::ZoomIn,
         (true, false, false, Char('-')) if cfg!(target_os = "linux") => Command::ZoomOut,

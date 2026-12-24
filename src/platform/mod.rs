@@ -44,26 +44,26 @@ mod bounds {
         shell: &WebView,
         page: &WebView,
         shell_visible: bool,
-        shell_covers_page: bool,
+        shell_height: Option<f64>,
     ) -> wry::Result<()> {
-        let shell_area =
-            if shell_covers_page { page_bounds(window, false) } else { shell_bounds(window) };
-        shell.set_bounds(shell_area)?;
+        let size = window.inner_size();
+        let height = shell_height.map_or(size.height, |height| physical(window, height));
+        shell.set_bounds(rect(0, size.width, height.min(size.height)))?;
         page.set_bounds(page_bounds(window, shell_visible))
     }
 
     pub fn shell_bounds(window: &Window) -> Rect {
-        rect(0, window.inner_size().width, shell_height(window))
+        rect(0, window.inner_size().width, physical(window, SHELL_HEIGHT))
     }
 
     pub fn page_bounds(window: &Window, shell_visible: bool) -> Rect {
         let size = window.inner_size();
-        let top = if shell_visible { shell_height(window) } else { 0 };
+        let top = if shell_visible { physical(window, SHELL_HEIGHT) } else { 0 };
         rect(top, size.width, size.height.saturating_sub(top))
     }
 
-    fn shell_height(window: &Window) -> u32 {
-        (SHELL_HEIGHT * window.scale_factor()).round() as u32
+    fn physical(window: &Window, height: f64) -> u32 {
+        (height * window.scale_factor()).round() as u32
     }
 
     fn rect(top: u32, width: u32, height: u32) -> Rect {

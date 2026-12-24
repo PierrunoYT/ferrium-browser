@@ -20,9 +20,12 @@ use webview2_com::{
     take_pwstr,
 };
 use windows::{
+    Win32::Foundation::HWND,
     Win32::UI::{
         Input::KeyboardAndMouse::*,
-        WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW},
+        WindowsAndMessaging::{
+            MB_ICONERROR, MB_OK, MessageBoxW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+        },
     },
     core::{BOOL, HSTRING, Interface, PWSTR, w},
 };
@@ -132,6 +135,13 @@ impl Host {
             .with_bounds(page_bounds(window, true))
             .build_as_child(window)?;
         self.attach_input(&tab.controller(), false)?;
+        // Suggestions of the address bar cover the page, so the shell has to be in front.
+        unsafe {
+            let (mut front, mut back) = (HWND::default(), HWND::default());
+            shell.controller().ParentWindow(&mut front)?;
+            tab.controller().ParentWindow(&mut back)?;
+            SetWindowPos(back, Some(front), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)?;
+        }
         Ok(tab)
     }
 
@@ -252,13 +262,24 @@ pub fn attach_tab(
             })),
             &mut token,
         )?;
-        let finished = sender(|id| UserEvent::Loading(id, false));
+        let events = proxy.clone();
         webview.add_NavigationCompleted(
-            &NavigationCompletedEventHandler::create(Box::new(move |_, args| {
-                let Some(args) = args else { return Ok(()) };
+            &NavigationCompletedEventHandler::create(Box::new(move |webview, args| {
+                let (Some(webview), Some(args)) = (webview, args) else { return Ok(()) };
                 let mut navigation = 0;
                 args.NavigationId(&mut navigation)?;
-                if latest.get() == Some(navigation) { finished() } else { Ok(()) }
+                if latest.get() != Some(navigation) {
+                    return Ok(());
+                }
+                let mut success = BOOL::default();
+                args.IsSuccess(&mut success)?;
+                if !success.as_bool() {
+                    let mut url = PWSTR::null();
+                    webview.Source(&mut url)?;
+                    let _ = events.send_event(UserEvent::Failed(id, take_pwstr(url)));
+                }
+                let _ = events.send_event(UserEvent::Loading(id, false));
+                Ok(())
             })),
             &mut token,
         )?;
