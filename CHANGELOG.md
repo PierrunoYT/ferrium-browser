@@ -20,6 +20,7 @@ Notable changes to Ferrium are listed here. The format follows
 - Bookmarks, history and the settings of the ad blocker keep the keyboard and are never empty by mistake when
   they are opened while Ferrium is still starting.
 - The message that there are no bookmarks or visited pages is at the top of the window, not at the bottom.
+- Tabs keep their width when the title of the page is short.
 
 ## [0.2.0] - 2026-12-24
 
