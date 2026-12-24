@@ -575,6 +575,8 @@
   }
 
   window.focusAddress = () => { address.focus(); address.select(); };
+  // Selecting what a quick user has typed already would make the next key replace it.
+  window.startTyping = () => { if (address.value === shownUrl()) window.focusAddress(); };
 
   let noticeTimer;
   window.notify = text => {

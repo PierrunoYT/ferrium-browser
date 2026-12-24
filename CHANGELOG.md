@@ -25,6 +25,7 @@ Notable changes to Ferrium are listed here. The format follows
   they are opened while Ferrium is still starting.
 - The message that there are no bookmarks or visited pages is at the top of the window, not at the bottom.
 - Tabs keep their width when the title of the page is short.
+- When you start to type just as the toolbar appears, the first letter no longer gets lost.
 - On macOS and Linux, the ad blocker hides the empty places of ads on the first page of a new tab, too, and no
   longer hides them on a site where you allow ads because the page before was on another site.
 

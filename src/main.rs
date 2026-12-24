@@ -1249,7 +1249,8 @@ impl App {
                 None => {
                     self.render()?;
                     if self.shell_focused.get() {
-                        self.focus_address()?;
+                        self.focus_webview(&self.factory.shell)?;
+                        self.call_shell("startTyping", &())?;
                     }
                 }
             },
