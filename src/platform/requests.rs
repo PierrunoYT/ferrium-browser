@@ -6,8 +6,8 @@
 //! replaced with harmless ones.
 
 use std::{
-    cell::RefCell,
-    collections::HashMap,
+    cell::{Cell, RefCell},
+    collections::{HashMap, HashSet},
     env,
     os::windows::process::CommandExt,
     path::PathBuf,
@@ -15,25 +15,25 @@ use std::{
     rc::Rc,
 };
 
-use adblock::{Engine, lists::RuleTypes, request::Request};
+use adblock::{Engine, request::Request};
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use serde_json::{Value, json};
 use tao::event_loop::EventLoopProxy;
-use url::Url;
 use webview2_com::{
     AddScriptToExecuteOnDocumentCreatedCompletedHandler, CallDevToolsProtocolMethodCompletedHandler,
-    DOMContentLoadedEventHandler, Microsoft::Web::WebView2::Win32::*, NavigationStartingEventHandler,
-    WebResourceRequestedEventHandler, take_pwstr,
+    ContentLoadingEventHandler, DOMContentLoadedEventHandler, Microsoft::Web::WebView2::Win32::*,
+    NavigationStartingEventHandler, WebResourceRequestedEventHandler, take_pwstr,
 };
 use windows::{
     Win32::{System::Threading::CREATE_NO_WINDOW, UI::Shell::SHCreateMemStream},
     core::{HSTRING, Interface, PCWSTR, PWSTR, w},
 };
+use wry::{WebView, WebViewExtWindows};
 
 use crate::{
     UserEvent,
     blocker::{Blocker, ListText},
-    engine,
+    engine::{self, PageScript},
 };
 
 pub type Filter = Engine;
@@ -46,7 +46,7 @@ const WATCHER: &str = include_str!("../watcher.js");
 const BLOCKED_PAGE: &str = include_str!("../blocked.html");
 
 pub fn prepare_list(lists: Vec<ListText>) -> PreparedList {
-    engine::build(&lists, RuleTypes::All)
+    engine::build(&lists)
 }
 
 pub fn install_list(blocker: &Rc<Blocker>, list: PreparedList, _proxy: &EventLoopProxy<UserEvent>) {
@@ -69,6 +69,21 @@ pub fn curl() -> Command {
 pub struct TabBlocker {
     blocker: Rc<Blocker>,
     scripts: Rc<RefCell<Scripts>>,
+    counter: Rc<Counter>,
+}
+
+/// How many requests of the page were blocked.
+#[derive(Default)]
+struct Counter {
+    count: Cell<u32>,
+    /// Whether the toolbar shows an older number and knows about it.
+    reported: Cell<bool>,
+}
+
+/// The number of blocked requests, for the toolbar to show.
+pub fn blocked_requests(hooks: &TabBlocker) -> Option<u32> {
+    hooks.counter.reported.set(false);
+    Some(hooks.counter.count.get())
 }
 
 impl TabBlocker {
@@ -82,14 +97,50 @@ impl TabBlocker {
     ) -> windows::core::Result<()> {
         add_scripts(webview, &self.blocker, &self.scripts, url, url, load)
     }
+
+    /// Replaces the scripts after the filter or the settings have changed, and then calls `next`. Waiting for
+    /// the next page would be too late if that has the same address.
+    fn refresh(
+        &self,
+        webview: &ICoreWebView2,
+        url: &str,
+        next: impl FnOnce() -> windows::core::Result<()> + 'static,
+    ) -> windows::core::Result<()> {
+        remove_scripts(webview, &self.scripts, &[]);
+        self.prepare(webview, url, next)
+    }
 }
 
-pub fn attach(webview: &ICoreWebView2, blocker: &Rc<Blocker>) -> windows::core::Result<TabBlocker> {
+/// Uses the current filter and settings from the next page on.
+pub fn apply_filter(tab: &WebView, hooks: &TabBlocker, _blocker: &Blocker, page: &str) {
+    if let Err(error) = hooks.refresh(&tab.webview(), page, || Ok(())) {
+        eprintln!("ferrium: cannot update the ad blocker of a tab: {error}");
+    }
+}
+
+/// Loads the page at this address again with the current filter and settings.
+pub fn reload_without_cache(tab: &WebView, hooks: &TabBlocker, page: &str) -> wry::Result<()> {
+    let webview = tab.webview();
+    let target = webview.clone();
+    Ok(hooks.refresh(&webview, page, move || {
+        call_devtools(&target, w!("Page.reload"), json!({ "ignoreCache": true }), |_| Ok(()))
+    })?)
+}
+
+/// Calls `blocked` when the number of blocked requests has changed since the toolbar last asked for it.
+pub fn attach(
+    webview: &ICoreWebView2,
+    blocker: &Rc<Blocker>,
+    blocked: impl Fn() + 'static,
+) -> windows::core::Result<TabBlocker> {
     let mut token = 0;
     unsafe {
-        let page = Rc::new(RefCell::new(String::new()));
-        let next_page = page.clone();
-        let tab = TabBlocker { blocker: blocker.clone(), scripts: Rc::default() };
+        // The address that the tab is about to show. Until it answers, the previous page stays, and it does
+        // so for good if the answer is a download.
+        let next_page = Rc::new(RefCell::new(None));
+        let starting = next_page.clone();
+        let tab =
+            TabBlocker { blocker: blocker.clone(), scripts: Rc::default(), counter: Rc::default() };
         let (scripts, scripting) = (tab.scripts.clone(), blocker.clone());
         webview.add_NavigationStarting(
             &NavigationStartingEventHandler::create(Box::new(move |webview, args| {
@@ -97,21 +148,35 @@ pub fn attach(webview: &ICoreWebView2, blocker: &Rc<Blocker>) -> windows::core::
                 let mut url = PWSTR::null();
                 args.Uri(&mut url)?;
                 let url = without_fragment(take_pwstr(url));
-                *next_page.borrow_mut() = url.clone();
-                let host = host(&url).filter(|_| scripting.is_active_on(&url));
-                remove_scripts(&webview, &scripts, host.as_deref())?;
+                *starting.borrow_mut() = Some(url.clone());
+                if !scripting.is_active_on(&url) {
+                    remove_scripts(&webview, &scripts, &[]);
+                }
                 add_scripts(&webview, &scripting, &scripts, &url, &url, || Ok(()))
             })),
             &mut token,
         )?;
-        let (frame_page, scripting) = (page.clone(), blocker.clone());
+        let (loaded, counter, scripts) = (next_page.clone(), tab.counter.clone(), tab.scripts.clone());
+        webview.add_ContentLoading(
+            &ContentLoadingEventHandler::create(Box::new(move |webview, _| {
+                let Some(webview) = webview else { return Ok(()) };
+                *loaded.borrow_mut() = None;
+                counter.count.set(0);
+                let url = source(&webview)?;
+                let keep = [engine::policy_key(&url), engine::site_key(&url).unwrap_or_default()];
+                remove_scripts(&webview, &scripts, &keep);
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        let scripting = blocker.clone();
         let scripts = tab.scripts.clone();
         webview.add_FrameNavigationStarting(
             &NavigationStartingEventHandler::create(Box::new(move |webview, args| {
                 let (Some(webview), Some(args)) = (webview, args) else { return Ok(()) };
                 let mut url = PWSTR::null();
                 args.Uri(&mut url)?;
-                let page = frame_page.borrow().clone();
+                let page = source(&webview)?;
                 add_scripts(&webview, &scripting, &scripts, &page, &take_pwstr(url), || Ok(()))
             })),
             &mut token,
@@ -129,6 +194,7 @@ pub fn attach(webview: &ICoreWebView2, blocker: &Rc<Blocker>) -> windows::core::
             Err(_) => webview.AddWebResourceRequestedFilter(w!("*"), all)?,
         }
         let requests = blocker.clone();
+        let counter = tab.counter.clone();
         webview.add_WebResourceRequested(
             &WebResourceRequestedEventHandler::create(Box::new(move |webview, args| {
                 let (Some(webview), Some(args)) = (webview, args) else { return Ok(()) };
@@ -138,12 +204,22 @@ pub fn attach(webview: &ICoreWebView2, blocker: &Rc<Blocker>) -> windows::core::
                 let url = take_pwstr(url);
                 let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
                 args.ResourceContext(&mut context)?;
-                let is_page = context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT && url == *page.borrow();
+                let mut method = PWSTR::null();
+                request.Method(&mut method)?;
+                let method = take_pwstr(method);
+                let is_page = context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT
+                    && next_page.borrow().as_ref() == Some(&url);
                 let verdict = if is_page {
-                    judge(&requests, &url, &url, "document")
+                    judge(&requests, &url, &url, "document", &method)
                 } else {
-                    judge(&requests, &source(&webview)?, &url, kind(context))
+                    judge(&requests, &source(&webview)?, &url, kind(context), &method)
                 };
+                if matches!(verdict, Verdict::Block | Verdict::Replace { .. }) {
+                    counter.count.set(counter.count.get() + 1);
+                    if !counter.reported.replace(true) {
+                        blocked();
+                    }
+                }
                 let response = match verdict {
                     Verdict::Allow => return Ok(()),
                     Verdict::Block if is_page => {
@@ -152,10 +228,8 @@ pub fn attach(webview: &ICoreWebView2, blocker: &Rc<Blocker>) -> windows::core::
                         environment.CreateWebResourceResponse(stream.as_ref(), 403, w!("Blocked"), headers)?
                     }
                     Verdict::Redirect(url) => {
-                        let mut method = PWSTR::null();
-                        request.Method(&mut method)?;
                         // Others may carry data, which the server expects at the original address.
-                        if take_pwstr(method) != "GET" {
+                        if method != "GET" {
                             return Ok(());
                         }
                         let headers = format!(
@@ -197,39 +271,34 @@ pub fn attach(webview: &ICoreWebView2, blocker: &Rc<Blocker>) -> windows::core::
 /// The scripts that WebView2 runs in the page and its frames, before their own ones.
 #[derive(Default)]
 struct Scripts {
-    by_host: HashMap<String, Script>,
+    by_key: HashMap<String, Script>,
     last_number: u32,
 }
 
 struct Script {
-    /// Tells it apart from an earlier one for the same host, which WebView2 may confirm later.
+    /// Tells it apart from an earlier one with the same key, which WebView2 may confirm later.
     number: u32,
     /// Missing until WebView2 has added it.
     id: Option<String>,
 }
 
-/// Removes the scripts for all other hosts.
-fn remove_scripts(
-    webview: &ICoreWebView2,
-    scripts: &RefCell<Scripts>,
-    keep: Option<&str>,
-) -> windows::core::Result<()> {
+/// Removes the scripts with all other keys.
+fn remove_scripts(webview: &ICoreWebView2, scripts: &RefCell<Scripts>, keep: &[String]) {
     let removed: Vec<Script> = {
         let mut scripts = scripts.borrow_mut();
-        scripts.by_host.extract_if(|host, _| Some(&**host) != keep).map(|(_, script)| script).collect()
+        scripts.by_key.extract_if(|key, _| !keep.contains(key)).map(|(_, script)| script).collect()
     };
-    for id in removed.into_iter().filter_map(|script| script.id) {
-        unsafe { webview.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(id)) }?;
+    removed.into_iter().filter_map(|script| script.id).for_each(|id| remove_script(webview, id));
+}
+
+fn remove_script(webview: &ICoreWebView2, id: String) {
+    if let Err(error) = unsafe { webview.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(id)) } {
+        eprintln!("ferrium: cannot remove a script of the ad blocker: {error}");
     }
-    Ok(())
 }
 
-fn host(url: &str) -> Option<String> {
-    Some(Url::parse(url).ok()?.host_str()?.to_owned())
-}
-
-/// Adds the script for the page or frame at this address. Then calls `next`, right away if there is nothing
-/// to add.
+/// Adds the scripts for the page or frame at this address that the tab does not have. Then calls `next`,
+/// right away if there is nothing to add.
 fn add_scripts(
     webview: &ICoreWebView2,
     blocker: &Blocker,
@@ -238,32 +307,70 @@ fn add_scripts(
     url: &str,
     next: impl FnOnce() -> windows::core::Result<()> + 'static,
 ) -> windows::core::Result<()> {
-    let host = host(url).filter(|host| {
-        blocker.is_active_on(page) && !scripts.borrow().by_host.contains_key(host)
-    });
-    let Some(host) = host else { return next() };
-    let script = blocker.filter.borrow().as_ref().map(|engine| engine::page_script(engine, url, &host));
-    let Some(script) = script else { return next() };
+    let (policy, site) = {
+        let filter = blocker.filter.borrow();
+        let Some(engine) = filter.as_ref().filter(|_| blocker.is_active_on(page)) else { return next() };
+        let is_new = |key: &String| !scripts.borrow().by_key.contains_key(key);
+        let policy = engine::policy_script(engine, page, url).filter(|script| is_new(&script.key));
+        let site = engine::site_key(url).filter(is_new).and_then(|_| engine::site_script(engine, page, url));
+        (policy, site)
+    };
+    match (policy, site) {
+        (None, None) => next(),
+        (Some(script), None) | (None, Some(script)) => add_script(webview, scripts, script, next),
+        // WebView2 confirms them in this order.
+        (Some(policy), Some(site)) => {
+            add_script(webview, scripts, policy, || Ok(()))?;
+            add_script(webview, scripts, site, next)
+        }
+    }
+}
+
+fn add_script(
+    webview: &ICoreWebView2,
+    scripts: &Rc<RefCell<Scripts>>,
+    PageScript { key, source }: PageScript,
+    next: impl FnOnce() -> windows::core::Result<()> + 'static,
+) -> windows::core::Result<()> {
     let number = {
         let mut scripts = scripts.borrow_mut();
         scripts.last_number += 1;
         let number = scripts.last_number;
-        scripts.by_host.insert(host.clone(), Script { number, id: None });
+        scripts.by_key.insert(key.clone(), Script { number, id: None });
         number
     };
-    let (scripts, target) = (scripts.clone(), webview.clone());
-    let added = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |result, id| {
-        if result.is_ok() {
-            match scripts.borrow_mut().by_host.get_mut(&host) {
-                Some(script) if script.number == number => script.id = Some(id),
-                // The tab has gone on to another site.
-                _ => unsafe { target.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(id)) }?,
-            }
+    // Even without its scripts, the page must load.
+    let next = Rc::new(Cell::new(Some(next)));
+    let (confirmed, target, then) = (scripts.clone(), webview.clone(), next.clone());
+    let handler = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |result, id| {
+        if !confirmed.borrow_mut().confirm(&key, number, result.is_ok().then(|| id.clone())) && result.is_ok() {
+            // The tab has gone on to another site.
+            remove_script(&target, id);
         }
-        // Even without its scripts, the page must load.
-        next()
+        then.take().map_or(Ok(()), |next| next())
     }));
-    unsafe { webview.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(script), &added) }
+    let added = unsafe { webview.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(source), &handler) };
+    if let Err(error) = added {
+        eprintln!("ferrium: cannot add a script of the ad blocker: {error}");
+        scripts.borrow_mut().by_key.retain(|_, script| script.number != number);
+        return next.take().map_or(Ok(()), |next| next());
+    }
+    Ok(())
+}
+
+impl Scripts {
+    /// Records the ID of a script, or forgets one that could not be added. Returns whether it is still wanted.
+    fn confirm(&mut self, key: &str, number: u32, id: Option<String>) -> bool {
+        let Some(script) = self.by_key.get_mut(key).filter(|script| script.number == number) else {
+            return false;
+        };
+        if id.is_none() {
+            self.by_key.remove(key);
+            return true;
+        }
+        script.id = id;
+        true
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -279,11 +386,13 @@ enum Verdict {
 /// Lets scripts read the answer to a request to another site.
 fn access_headers(request: &ICoreWebView2WebResourceRequest) -> windows::core::Result<String> {
     let mut origin = PWSTR::null();
-    let origin = match unsafe { request.Headers()?.GetHeader(w!("Origin"), &mut origin) } {
-        Ok(()) => take_pwstr(origin),
-        Err(_) => "*".to_owned(),
-    };
-    Ok(format!("Access-Control-Allow-Origin: {origin}\r\nAccess-Control-Allow-Credentials: true"))
+    Ok(match unsafe { request.Headers()?.GetHeader(w!("Origin"), &mut origin) } {
+        Ok(()) => format!(
+            "Access-Control-Allow-Origin: {}\r\nAccess-Control-Allow-Credentials: true",
+            take_pwstr(origin)
+        ),
+        Err(_) => "Access-Control-Allow-Origin: *".to_owned(),
+    })
 }
 
 /// What the filter lists call a kind of request.
@@ -303,13 +412,14 @@ fn kind(context: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> &'static str {
     }
 }
 
-fn judge(blocker: &Blocker, page: &str, url: &str, kind: &str) -> Verdict {
+fn judge(blocker: &Blocker, page: &str, url: &str, kind: &str, method: &str) -> Verdict {
     let filter = blocker.filter.borrow();
     let Some(engine) = &*filter else { return Verdict::Allow };
     if !blocker.is_active_on(page) {
         return Verdict::Allow;
     }
-    let Ok(request) = Request::new(url, page, kind, "") else { return Verdict::Allow };
+    let method = method.to_ascii_lowercase();
+    let Ok(request) = Request::new(url, page, kind, &method) else { return Verdict::Allow };
     let result = engine.check_network_request(&request);
     if !result.should_block() {
         return result.rewritten_url.map_or(Verdict::Allow, Verdict::Redirect);
@@ -325,13 +435,20 @@ fn read_data(address: &str) -> Option<Verdict> {
 
 /// Hides elements by their class or id for as long as the page is open.
 fn watch_names(webview: ICoreWebView2, blocker: Rc<Blocker>) -> windows::core::Result<()> {
-    if !blocker.is_active_on(&source(&webview)?) {
-        return Ok(());
-    }
+    let page = source(&webview)?;
+    let exceptions = {
+        let filter = blocker.filter.borrow();
+        let Some(engine) = filter.as_ref().filter(|_| blocker.is_active_on(&page)) else { return Ok(()) };
+        let site = engine.url_cosmetic_resources(&page);
+        if site.generichide {
+            return Ok(());
+        }
+        site.exceptions
+    };
     let target = webview.clone();
     call_devtools(&webview, w!("Runtime.evaluate"), json!({ "expression": WATCHER }), move |answer| {
         let Some(watcher) = answer["result"]["objectId"].as_str() else { return Ok(()) };
-        next_names(target, blocker, watcher.to_owned(), Vec::new())
+        next_names(target, blocker, watcher.to_owned(), exceptions, Vec::new())
     })
 }
 
@@ -341,6 +458,7 @@ fn next_names(
     webview: ICoreWebView2,
     blocker: Rc<Blocker>,
     watcher: String,
+    exceptions: HashSet<String>,
     selectors: Vec<String>,
 ) -> windows::core::Result<()> {
     let parameters = json!({
@@ -357,14 +475,10 @@ fn next_names(
         let page = source(&target)?;
         let selectors = {
             let filter = blocker.filter.borrow();
-            let (Some(engine), true) = (&*filter, blocker.is_active_on(&page)) else { return Ok(()) };
-            let site = engine.url_cosmetic_resources(&page);
-            if site.generichide {
-                return Ok(());
-            }
-            engine.hidden_class_id_selectors(classes, ids, &site.exceptions)
+            let Some(engine) = filter.as_ref().filter(|_| blocker.is_active_on(&page)) else { return Ok(()) };
+            engine.hidden_class_id_selectors(classes, ids, &exceptions)
         };
-        next_names(target, blocker, watcher, selectors)
+        next_names(target, blocker, watcher, exceptions, selectors)
     })
 }
 
@@ -407,12 +521,12 @@ mod tests {
         let folder = env::temp_dir().join(format!("ferrium-requests-{}", std::process::id()));
         let blocker = Blocker::open(&folder);
         let page = "https://news.test/";
-        let judge = |page, url| judge(&blocker, page, url, "script");
+        let judge = |page, url| judge(&blocker, page, url, "script", "GET");
         assert_eq!(judge(page, "https://ads.test/a.js"), Verdict::Allow);
 
         let list = "||ads.test^$third-party\n@@||ads.test/fine.js\n||ads.test/lib.js$script,redirect=noop.js\n\
                     ||bad.test^$document\n*$popup,domain=news.test,to=popads.test\n\
-                    ||shop.test^$removeparam=utm";
+                    ||shop.test^$removeparam=utm\n||log.test^$xhr,method=post";
         *blocker.filter.borrow_mut() = Some(prepare_list(vec![(list.into(), false)]));
         assert_eq!(judge(page, "https://ads.test/a.js"), Verdict::Block);
         assert_eq!(judge(page, "https://ads.test/fine.js"), Verdict::Allow);
@@ -425,7 +539,9 @@ mod tests {
             "{replaced:?}"
         );
 
-        let open = |url| super::judge(&blocker, url, url, "document");
+        let send = |method| super::judge(&blocker, page, "https://log.test/", "xmlhttprequest", method);
+        assert_eq!((send("POST"), send("GET")), (Verdict::Block, Verdict::Allow));
+        let open = |url| super::judge(&blocker, url, url, "document", "GET");
         assert_eq!(open("https://bad.test/"), Verdict::Block);
         assert_eq!(open("https://ads.test/"), Verdict::Allow);
         assert_eq!(open("https://shop.test/?a=1&utm=2"), Verdict::Redirect("https://shop.test/?a=1".into()));

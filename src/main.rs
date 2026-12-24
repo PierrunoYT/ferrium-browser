@@ -23,7 +23,8 @@ use std::{
     cell::{Cell, RefCell},
     env,
     rc::Rc,
-    time::Instant,
+    sync::mpsc::{self, Receiver, Sender},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use blocker::Blocker;
@@ -42,6 +43,10 @@ use tao::{
 use wry::{WebContext, WebView, WebViewBuilder};
 
 const SHELL_PAGE: &str = include_str!("shell.html");
+/// A function that lets the user choose an element of the page.
+const PICKER: &str = include_str!("picker.js");
+/// How often to ask the element picker for its result.
+const PICKER_CHECK: Duration = Duration::from_millis(200);
 /// Height of the tab strip and toolbar in logical pixels; must match `#strip` and `#bar` in `shell.html`.
 const SHELL_HEIGHT: f64 = 82.0;
 const ZOOM_STEP: f64 = 1.1;
@@ -90,6 +95,12 @@ enum Command {
     ToggleBlocking,
     /// Blocks ads, except on the allowed sites, or nowhere.
     EnableBlocking(bool),
+    /// Replaces the user's own rules for the ad blocker.
+    SetRules(String),
+    AddList(String),
+    RemoveList(String),
+    /// Lets the user click an element of the page to hide it from now on, or stops that.
+    PickElement,
     OpenInNewTab(String),
     /// Asks for pages that fit the text in the address bar.
     Suggest(String),
@@ -134,6 +145,34 @@ enum Panel {
     AdBlocking,
 }
 
+/// The part of the panel for the ad blocker that is not a list of sites.
+#[derive(Serialize)]
+struct BlockerSettings {
+    rules: String,
+    /// The addresses of the lists that the user added, and whether each has been downloaded.
+    lists: Vec<(String, bool)>,
+}
+
+/// What the element picker in the page has to say when it is done.
+#[derive(Deserialize)]
+struct Picked {
+    /// Missing if the user cancelled.
+    selector: Option<String>,
+}
+
+/// The element picker that is open in a page.
+struct Picker {
+    tab: TabId,
+    /// The address of the page. It may have gone on to another one when the result arrives.
+    url: String,
+    /// The name of the variable in the page that holds the result.
+    name: String,
+    /// Pages cannot call Ferrium, so it asks them again and again.
+    next: Instant,
+    sender: Sender<String>,
+    answers: Receiver<String>,
+}
+
 #[derive(Serialize)]
 struct PanelItem<'a> {
     title: &'a str,
@@ -153,6 +192,9 @@ enum UserEvent {
     /// A tab started to load this address.
     #[cfg(windows)]
     Navigating(TabId, String),
+    /// The ad blocker stopped more requests of a tab.
+    #[cfg(windows)]
+    Blocked(TabId),
     /// WebKit reports another address, maybe of a page that has yet to answer.
     #[cfg(not(windows))]
     AddressReported(TabId),
@@ -162,9 +204,11 @@ enum UserEvent {
     /// How often a page contains the text to find, or `None` if it does but nobody knows how often.
     #[cfg(not(windows))]
     Found(TabId, Option<u32>),
-    /// WebKit has loaded the list of ads, or failed to.
+    /// WebKit has loaded the filter lists, or failed to.
     #[cfg(not(windows))]
-    FilterChanged,
+    FilterChanged {
+        failed: bool,
+    },
     /// A page entered or left fullscreen. WebKit handles this alone on macOS.
     #[cfg(not(target_os = "macos"))]
     Fullscreen(TabId, bool),
@@ -226,6 +270,8 @@ struct ShellState<'a> {
     /// Whether ads are blocked on this page. `None` if that is off everywhere, or if it is no web page.
     blocking: Option<bool>,
     blocking_enabled: bool,
+    /// How many requests of this page were blocked, if the engine tells.
+    blocked: Option<u32>,
     panel: Option<Panel>,
 }
 
@@ -387,7 +433,10 @@ impl TabFactory {
             #[cfg(windows)]
             platform::load_first(&webview, &hooks, url)?;
             #[cfg(not(windows))]
-            webview.load_url(url)?;
+            {
+                platform::apply_filter(&webview, &hooks, &self.blocker, url);
+                webview.load_url(url)?;
+            }
         }
         Ok(Page { webview, hooks })
     }
@@ -440,6 +489,7 @@ struct App {
     history: History,
     /// Covers the page while it is shown.
     panel: Option<Panel>,
+    picker: Option<Picker>,
     suggestions_height: f64,
     factory: Rc<TabFactory>,
     active: usize,
@@ -502,6 +552,7 @@ impl App {
             session,
             history: History::open(&folder),
             panel: None,
+            picker: None,
             suggestions_height: 0.0,
             factory: Rc::new(TabFactory {
                 shell,
@@ -655,7 +706,81 @@ impl App {
         self.shell_focused.set(true);
         self.focus_webview(&self.factory.shell)?;
         self.render()?;
+        if panel == Panel::AdBlocking {
+            self.show_blocker_settings()?;
+        }
         self.fill_panel("")
+    }
+
+    fn show_blocker_settings(&self) -> wry::Result<()> {
+        let blocker = &self.factory.blocker;
+        let settings = BlockerSettings { rules: blocker.rules(), lists: blocker.added_lists() };
+        self.call_shell("showBlockerSettings", &settings)
+    }
+
+    fn toggle_picker(&mut self) -> wry::Result<()> {
+        if self.picker.is_some() {
+            return self.close_picker();
+        }
+        let tab = &self.tabs[self.active];
+        if !self.factory.blocker.is_active_on(&tab.url) {
+            return Ok(());
+        }
+        let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        let name = format!("ferrium{:x}", time.as_nanos());
+        tab.webview().evaluate_script(&format!("({PICKER})({name:?})"))?;
+        let (sender, answers) = mpsc::channel();
+        let (id, url) = (tab.id, tab.url.clone());
+        self.picker = Some(Picker { tab: id, url, name, next: Instant::now(), sender, answers });
+        self.focus_page()
+    }
+
+    fn close_picker(&mut self) -> wry::Result<()> {
+        let Some(picker) = self.picker.take() else { return Ok(()) };
+        let tab = self.tabs.iter().find(|tab| tab.id == picker.tab);
+        match tab.and_then(|tab| tab.page.as_ref()) {
+            Some(page) => page.webview.evaluate_script(&format!("window.{}?.close()", picker.name)),
+            None => Ok(()),
+        }
+    }
+
+    /// Asks the element picker for its result. Returns when to call this again.
+    fn update_picker(&mut self) -> wry::Result<Option<Instant>> {
+        let Some(picker) = &mut self.picker else { return Ok(None) };
+        let tab = &self.tabs[self.active];
+        if tab.id != picker.tab || self.panel.is_some() {
+            self.close_picker()?;
+            return Ok(None);
+        }
+        let answer = picker.answers.try_iter().find_map(|answer| {
+            serde_json::from_str::<Option<Picked>>(&answer).ok().flatten()
+        });
+        if let Some(Picked { selector }) = answer {
+            let url = self.picker.take().map(|picker| picker.url).unwrap_or_default();
+            let Some(selector) = selector else { return Ok(None) };
+            let message = match self.factory.blocker.hide_on(&url, &selector) {
+                Ok(true) => "Hidden from now on. \"Ad blocking\" lists the rule.",
+                Ok(false) => "This element cannot be hidden",
+                Err(error) => {
+                    eprintln!("ferrium: cannot save the rule: {error}");
+                    "Could not save the rule"
+                }
+            };
+            self.notify(message)?;
+            return Ok(None);
+        }
+        let now = Instant::now();
+        if picker.next <= now {
+            picker.next = now + PICKER_CHECK;
+            let name = &picker.name;
+            let sender = picker.sender.clone();
+            // The variable is gone after the page has loaded another one.
+            let script = format!("window.{name} ? window.{name}.result : {{ selector: null }}");
+            tab.webview().evaluate_script_with_callback(&script, move |answer| {
+                let _ = sender.send(answer);
+            })?;
+        }
+        Ok(Some(picker.next))
     }
 
     fn hide_panel(&mut self) -> wry::Result<()> {
@@ -736,13 +861,11 @@ impl App {
             eprintln!("ferrium: cannot save the settings of the ad blocker: {error}");
             return self.notify("Could not change the ad blocker");
         }
-        #[cfg(not(windows))]
         self.apply_filter();
         self.render()
     }
 
-    /// WebKit blocks by itself. This tells it on which pages.
-    #[cfg(not(windows))]
+    /// Brings the ad blocker of every tab up to date.
     fn apply_filter(&self) {
         for tab in &self.tabs {
             if let Some(Page { webview, hooks }) = &tab.page {
@@ -751,12 +874,32 @@ impl App {
         }
     }
 
-    /// Keeps the list of ads up to date. Returns when to call this again.
+    /// Does what has to happen from time to time. Returns when to call this again.
+    fn update(&mut self) -> Instant {
+        let next = self.update_blocker();
+        match self.update_picker() {
+            Ok(picker) => picker.map_or(next, |picker| picker.min(next)),
+            Err(error) => {
+                eprintln!("ferrium: {error}");
+                self.picker = None;
+                next
+            }
+        }
+    }
+
+    /// Keeps the filter lists up to date. Returns when to call this again.
     fn update_blocker(&self) -> Instant {
         let TabFactory { blocker, proxy, .. } = &*self.factory;
         let (next, list) = blocker.update();
         if let Some(list) = list {
             platform::install_list(blocker, list, proxy);
+            // WebKit still has to compile the list, but its scripts are ready.
+            self.apply_filter();
+            if self.panel == Some(Panel::AdBlocking)
+                && let Err(error) = self.show_blocker_settings()
+            {
+                eprintln!("ferrium: {error}");
+            }
         }
         next
     }
@@ -834,9 +977,8 @@ impl App {
                         #[cfg(not(windows))]
                         {
                             tab.update_url();
-                            // The next page may have failed or become a download, so that this one stays.
                             if let Some(Page { webview, hooks }) = &tab.page {
-                                platform::apply_filter(webview, hooks, &self.factory.blocker, &tab.url);
+                                platform::restore_filter(webview, hooks, &self.factory.blocker, &tab.url);
                             }
                         }
                         self.record_visit(index, true);
@@ -881,7 +1023,18 @@ impl App {
                 }
             }
             #[cfg(not(windows))]
-            UserEvent::FilterChanged => self.apply_filter(),
+            UserEvent::FilterChanged { failed } => {
+                self.apply_filter();
+                if failed {
+                    self.notify("WebKit cannot use the new filter rules")?;
+                }
+            }
+            #[cfg(windows)]
+            UserEvent::Blocked(id) => {
+                if self.tabs[self.active].id == id {
+                    self.render()?;
+                }
+            }
             #[cfg(windows)]
             UserEvent::Navigating(id, url) => {
                 if let Some(index) = self.position(id) {
@@ -926,18 +1079,13 @@ impl App {
                 })?;
             }
             #[cfg(windows)]
-            UserEvent::NewWindow(request) => match self.factory.build(None, None) {
-                Ok(tab) => {
-                    let page = tab.page.as_ref().expect("a built tab has its page");
-                    let opened = request.open(&page.webview, &page.hooks);
-                    self.add(tab)?;
-                    opened?;
-                }
-                Err(error) => {
-                    request.fail()?;
-                    return Err(error);
-                }
-            },
+            UserEvent::NewWindow(request) => {
+                let tab = self.factory.build(None, None)?;
+                let page = tab.page.as_ref().expect("a built tab has its page");
+                let opened = request.open(&page.webview, &page.hooks);
+                self.add(tab)?;
+                opened?;
+            }
             #[cfg(not(windows))]
             UserEvent::Opened(tab) => self.add(*tab)?,
         }
@@ -953,6 +1101,7 @@ impl App {
                 | Command::Forward
                 | Command::Reload
                 | Command::Print
+                | Command::PickElement
                 | Command::ToggleFullscreen
         ) {
             self.hide_panel()?;
@@ -1051,13 +1200,36 @@ impl App {
                     let active = blocker.is_active_on(&url);
                     self.change_blocking(if active { blocker.allow(&url) } else { blocker.disallow(&url) })?;
                     // Ads that are in the cache already would stay.
-                    platform::reload_without_cache(page)?;
+                    if let Some(Page { webview, hooks }) = &self.tabs[self.active].page {
+                        platform::reload_without_cache(webview, hooks, &url)?;
+                    }
                     self.call_shell("refreshPanel", &())?;
                 }
             }
             Command::EnableBlocking(enabled) => {
                 self.change_blocking(self.factory.blocker.enable(enabled))?;
             }
+            Command::SetRules(rules) => {
+                let saved = self.factory.blocker.set_rules(rules);
+                let done = saved.is_ok();
+                self.change_blocking(saved)?;
+                if done {
+                    self.show_blocker_settings()?;
+                    self.notify("Rules saved")?;
+                }
+            }
+            Command::AddList(address) => match self.factory.blocker.add_list(&address) {
+                Ok(false) => self.notify("A list needs an address that starts with https://")?,
+                saved => {
+                    self.change_blocking(saved.map(|_| ()))?;
+                    self.show_blocker_settings()?;
+                }
+            },
+            Command::RemoveList(url) => {
+                self.change_blocking(self.factory.blocker.remove_list(&url))?;
+                self.show_blocker_settings()?;
+            }
+            Command::PickElement => self.toggle_picker()?,
             Command::ClearHistory => {
                 self.change_history(History::clear)?;
                 self.call_shell("refreshPanel", &())?;
@@ -1184,6 +1356,7 @@ impl App {
             bookmarked: tab.lasting_url().map(|url| self.bookmarks.contains(&url)),
             blocking: web_page.map(|url| blocker.is_active_on(&url)),
             blocking_enabled: blocker.is_enabled(),
+            blocked: tab.page.as_ref().and_then(|page| platform::blocked_requests(&page.hooks)),
             panel: self.panel,
         };
         self.call_shell("render", &state)
@@ -1259,7 +1432,7 @@ fn main() {
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         let Some(browser) = &mut app else { return };
-        *control_flow = ControlFlow::WaitUntil(browser.update_blocker());
+        *control_flow = ControlFlow::WaitUntil(browser.update());
         let keep_running = match event {
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => Ok(false),
             // On macOS, quitting from the menu ends the loop without closing the window.

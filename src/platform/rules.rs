@@ -6,7 +6,7 @@
 
 use std::{
     cell::RefCell,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     hash::{DefaultHasher, Hash, Hasher},
     path::PathBuf,
@@ -14,101 +14,192 @@ use std::{
     rc::Rc,
 };
 
-use adblock::{Engine, lists::RuleTypes};
+use adblock::{
+    Engine,
+    content_blocking::{CbRule, CbType},
+    lists::RuleTypes,
+};
+use serde_json::json;
 use tao::event_loop::EventLoopProxy;
-use url::Url;
 
 use super::{RuleSet, profile_dir};
 use crate::{
-    UserEvent,
+    TabId, UserEvent,
     blocker::{Blocker, ListText, parse_lists},
-    engine,
+    engine::{self, PageScript},
     profile::replace_file,
 };
 
-/// The names of the compiled rules in the store of WebKit, which accepts 150,000 rules each.
-pub const RULE_SETS: [(&str, RuleTypes); 2] =
-    [("blocking", RuleTypes::NetworkOnly), ("hiding", RuleTypes::CosmeticOnly)];
+/// How many rules WebKit accepts at once.
+const MAX_RULES: usize = 150_000;
+/// How the names of the rules start that hide elements.
+const HIDING: &str = "hiding";
 
 /// What blocks ads in a page.
 pub struct Filter {
-    pub rules: Vec<RuleSet>,
+    rules: Vec<Rules>,
     /// Makes the scripts for pages, which WebKit knows nothing about.
-    pub engine: Engine,
+    engine: Engine,
+    /// Counts the filters, as WebKit may finish an older one later.
+    number: u32,
+}
+
+struct Rules {
+    set: RuleSet,
+    /// Whether these hide elements, rather than block requests.
+    hiding: bool,
+}
+
+impl Filter {
+    /// The compiled rules for the page at this address.
+    pub fn rules_for(&self, page: &str) -> impl Iterator<Item = &RuleSet> {
+        // For the exceptions that `generic_hiding_exceptions` leaves out.
+        let hides = !self.engine.url_cosmetic_resources(page).generichide;
+        self.rules.iter().filter(move |rules| hides || !rules.hiding).map(|rules| &rules.set)
+    }
 }
 
 pub fn engine(filter: &Filter) -> &Engine {
     &filter.engine
 }
 
-pub struct PreparedList {
-    engine: Engine,
-    /// Missing if WebKit has compiled these lists before.
-    new: Option<NewRules>,
+/// WebKit does not tell how much it blocks.
+pub fn blocked_requests(_hooks: &super::Hooks) -> Option<u32> {
+    None
 }
 
-struct NewRules {
+pub struct PreparedList {
+    engine: Engine,
     /// Changes with the lists and with Ferrium, whose next version may convert them differently.
     version: String,
-    /// One for each of `RULE_SETS`.
-    json: Vec<String>,
+    rules: Vec<NamedRules>,
+}
+
+/// Rules for WebKit to load or compile.
+pub struct NamedRules {
+    /// The name in the store of WebKit.
+    pub name: String,
+    /// Missing if WebKit has compiled these rules before.
+    pub json: Option<String>,
 }
 
 pub fn prepare_list(lists: Vec<ListText>) -> PreparedList {
     let mut hasher = DefaultHasher::new();
     lists.hash(&mut hasher);
     let version = format!("{} {:x}", env!("CARGO_PKG_VERSION"), hasher.finish());
-    let compiled = version_file().and_then(|file| fs::read_to_string(file).ok());
-    let new = (compiled.as_ref() != Some(&version)).then(|| {
-        let json = RULE_SETS.iter().map(|(_, types)| convert(&lists, *types)).collect();
-        NewRules { version, json }
-    });
-    PreparedList { engine: engine::build(&lists, RuleTypes::All), new }
+    let compiled = version_file().and_then(|file| fs::read_to_string(file).ok()).unwrap_or_default();
+    let mut compiled = compiled.lines();
+    let rules = if compiled.next() == Some(&version) {
+        compiled.map(|name| NamedRules { name: name.to_owned(), json: None }).collect()
+    } else {
+        let mut rules = convert(&lists, RuleTypes::NetworkOnly, "blocking", MAX_RULES);
+        rules.extend(convert(&lists, RuleTypes::CosmeticOnly, HIDING, MAX_RULES));
+        rules
+    };
+    PreparedList { engine: engine::build(&lists), version, rules }
 }
 
-fn convert(lists: &[ListText], types: RuleTypes) -> String {
+/// Splits the rules into as many parts as WebKit needs. Exceptions only work within a part, so each has all
+/// of them.
+fn convert(lists: &[ListText], types: RuleTypes, name: &str, max: usize) -> Vec<NamedRules> {
     let rules = parse_lists(lists, types, true).into_content_blocking();
     let (rules, _) = rules.expect("the lists are in debug mode");
-    serde_json::to_string(&rules).expect("rules are serializable")
+    let is_exception = |rule: &CbRule| matches!(rule.action.typ, CbType::IgnorePreviousRules);
+    let (exceptions, rules): (Vec<_>, Vec<_>) = rules.into_iter().partition(is_exception);
+    let sites = if types.loads_cosmetic_rules() { generic_hiding_exceptions(lists) } else { Vec::new() };
+    let last = (!sites.is_empty()).then(|| {
+        json!({
+            "trigger": { "url-filter": ".*", "if-domain": sites },
+            "action": { "type": "ignore-previous-rules" },
+        })
+    });
+    let part = max.saturating_sub(exceptions.len() + 1).max(1);
+    let to_json = |(index, rules): (usize, &[CbRule])| {
+        let rules: Vec<&CbRule> = rules.iter().chain(&exceptions).collect();
+        let mut json = serde_json::to_string(&rules).expect("rules are serializable");
+        if let Some(last) = &last {
+            json.truncate(json.len() - 1);
+            json.push_str(&format!(",{last}]"));
+        }
+        NamedRules { name: format!("{name}-{index}"), json: Some(json) }
+    };
+    rules.chunks(part).enumerate().map(to_json).collect()
 }
 
-/// Collects the rule sets, which WebKit loads or compiles one after the other.
+/// The sites that break if rules for all sites hide elements there. The rules for just these sites are also
+/// in their scripts. The `adblock` crate does not convert these exceptions, and attaching other rules to a
+/// tab comes too late for the page that is starting to load.
+fn generic_hiding_exceptions(lists: &[ListText]) -> Vec<String> {
+    let is_host = |host: &&str| {
+        host.contains('.') && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+    };
+    let mut sites = Vec::new();
+    for rule in lists.iter().flat_map(|(rules, _)| rules.lines()) {
+        let Some((address, options)) = rule.strip_prefix("@@").and_then(|rule| rule.rsplit_once('$')) else {
+            continue;
+        };
+        if !options.split(',').any(|option| matches!(option, "ghide" | "generichide")) {
+            continue;
+        }
+        let domains = options.split(',').find_map(|option| {
+            option.strip_prefix("domain=").or_else(|| option.strip_prefix("from="))
+        });
+        let host = address.strip_prefix("||").and_then(|address| address.strip_suffix('^'));
+        match (host, domains) {
+            (Some(host), None) => sites.extend(Some(host).filter(is_host)),
+            (None, Some(domains)) if matches!(address, "" | "*") => {
+                sites.extend(domains.split('|').filter(is_host));
+            }
+            _ => {}
+        }
+    }
+    // The star includes the subdomains.
+    sites.into_iter().map(|site| format!("*{}", site.to_ascii_lowercase())).collect()
+}
+
+/// Collects the rules, which WebKit loads or compiles one after the other.
 pub struct Installation {
     blocker: Rc<Blocker>,
     proxy: EventLoopProxy<UserEvent>,
-    rules: Vec<RuleSet>,
+    number: u32,
+    version: String,
+    names: Vec<String>,
+    /// Whether WebKit had compiled the rules before.
+    compiled: bool,
+    rules: Vec<Rules>,
     missing: usize,
     failed: bool,
-    /// Missing for rules that were compiled before.
-    version: Option<String>,
 }
 
 impl Installation {
-    /// Also returns the rules to compile. Sends `UserEvent::FilterChanged` when all are there. Until then,
-    /// the previous ones stay, but the new scripts can be used.
+    /// Also returns the rules to load or compile. Sends `UserEvent::FilterChanged` when all are there. Until
+    /// then, the previous ones stay, but the new scripts can be used.
     pub fn new(
         blocker: &Rc<Blocker>,
         list: PreparedList,
         proxy: &EventLoopProxy<UserEvent>,
-    ) -> (Rc<RefCell<Self>>, Option<Vec<String>>) {
-        let (version, json) = list.new.map(|new| (new.version, new.json)).unzip();
+    ) -> (Rc<RefCell<Self>>, Vec<NamedRules>) {
+        let PreparedList { engine, version, rules } = list;
         let previous = blocker.filter.borrow_mut().take();
-        let rules = previous.map(|filter| filter.rules).unwrap_or_default();
-        *blocker.filter.borrow_mut() = Some(Filter { rules, engine: list.engine });
+        let (previous, number) = previous.map_or((Vec::new(), 0), |filter| (filter.rules, filter.number + 1));
+        *blocker.filter.borrow_mut() = Some(Filter { rules: previous, engine, number });
         let installation = Self {
             blocker: blocker.clone(),
             proxy: proxy.clone(),
-            rules: Vec::new(),
-            missing: RULE_SETS.len(),
-            failed: false,
+            number,
             version,
+            names: rules.iter().map(|rules| rules.name.clone()).collect(),
+            compiled: rules.iter().all(|rules| rules.json.is_none()),
+            rules: Vec::new(),
+            missing: rules.len(),
+            failed: false,
         };
-        (Rc::new(RefCell::new(installation)), json)
+        (Rc::new(RefCell::new(installation)), rules)
     }
 
-    pub fn add(&mut self, result: Result<RuleSet, String>) {
+    pub fn add(&mut self, name: &str, result: Result<RuleSet, String>) {
         match result {
-            Ok(rules) => self.rules.push(rules),
+            Ok(set) => self.rules.push(Rules { set, hiding: name.starts_with(HIDING) }),
             Err(error) => {
                 eprintln!("ferrium: WebKit cannot use the filter lists: {error}");
                 self.failed = true;
@@ -118,27 +209,32 @@ impl Installation {
         if self.missing > 0 {
             return;
         }
-        if !self.failed && self.version.is_some() {
-            set_compiled(self.version.as_deref());
-        } else if self.failed && self.version.is_none() {
+        let mut filter = self.blocker.filter.borrow_mut();
+        let Some(filter) = filter.as_mut().filter(|filter| filter.number == self.number) else {
+            // WebKit is working on newer lists, or has finished them already. These may have replaced their
+            // rules in the store.
+            save_compiled("", &[]);
+            return;
+        };
+        if !self.failed {
+            filter.rules = std::mem::take(&mut self.rules);
+            if !self.compiled {
+                save_compiled(&self.version, &self.names);
+            }
+        } else if self.compiled {
             // The compiled rules are gone or damaged, so make new ones.
-            set_compiled(None);
+            save_compiled("", &[]);
             self.blocker.reload_list();
         }
-        if let Some(filter) = &mut *self.blocker.filter.borrow_mut()
-            && !self.rules.is_empty()
-        {
-            filter.rules = std::mem::take(&mut self.rules);
-        }
-        let _ = self.proxy.send_event(UserEvent::FilterChanged);
+        let failed = self.failed && !self.compiled;
+        let _ = self.proxy.send_event(UserEvent::FilterChanged { failed });
     }
 }
 
-/// Records which lists WebKit has compiled, or that it has none.
-fn set_compiled(version: Option<&str>) {
-    let saved = version_file().map_or(Ok(()), |file| {
-        replace_file(&file, version.unwrap_or_default().as_bytes())
-    });
+/// Records which lists WebKit has compiled, and the names of the rules.
+fn save_compiled(version: &str, names: &[String]) {
+    let content = [&[version.to_owned()], names].concat().join("\n");
+    let saved = version_file().map_or(Ok(()), |file| replace_file(&file, content.as_bytes()));
     if let Err(error) = saved {
         eprintln!("ferrium: cannot save the version of the filter lists: {error}");
     }
@@ -148,17 +244,49 @@ fn version_file() -> Option<PathBuf> {
     Some(profile_dir()?.join("lists.compiled"))
 }
 
-/// The hosts whose pages and frames have their script in a tab.
-pub type ScriptedHosts = Rc<RefCell<HashSet<String>>>;
+/// The scripts of a tab. On Linux, tabs that pages have opened share them with the tabs of these pages.
+#[derive(Default)]
+pub struct Scripted {
+    /// The addresses of the pages that they are for.
+    pages: HashMap<TabId, String>,
+    /// The keys of the scripts, for the pages and their frames.
+    keys: HashSet<String>,
+}
 
-/// The script for the page or frame at this address, unless the tab has it. It must be added before the
-/// address loads.
-pub fn script_for(blocker: &Blocker, hosts: &ScriptedHosts, page: &str, url: &str) -> Option<String> {
+pub type TabScripts = Rc<RefCell<Scripted>>;
+
+impl Scripted {
+    pub fn is_for(&self, tab: TabId, page: &str) -> bool {
+        self.pages.get(&tab).is_some_and(|current| current == page)
+    }
+
+    /// Forgets all scripts, as the tab goes to another page. Returns the pages that need theirs now.
+    pub fn start(&mut self, tab: TabId, page: &str) -> Vec<String> {
+        self.pages.insert(tab, page.to_owned());
+        self.keys.clear();
+        self.pages.values().cloned().collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn close(&mut self, tab: TabId) {
+        self.pages.remove(&tab);
+    }
+}
+
+/// The scripts for the page or frame at this address that the tab does not have yet. They must be added
+/// before the address loads.
+pub fn new_scripts(blocker: &Blocker, scripts: &TabScripts, page: &str, url: &str) -> Vec<PageScript> {
     let filter = blocker.filter.borrow();
-    let filter = filter.as_ref().filter(|_| blocker.is_active_on(page))?;
-    let address = Url::parse(url).ok()?;
-    let host = address.host_str()?;
-    hosts.borrow_mut().insert(host.to_owned()).then(|| engine::page_script(&filter.engine, url, host))
+    let Some(Filter { engine, .. }) = filter.as_ref().filter(|_| blocker.is_active_on(page)) else {
+        return Vec::new();
+    };
+    let keys = &mut scripts.borrow_mut().keys;
+    let policy = engine::policy_script(engine, page, url).filter(|script| !keys.contains(&script.key));
+    let is_new = engine::site_key(url).is_some_and(|key| !keys.contains(&key));
+    let site = is_new.then(|| engine::site_script(engine, page, url)).flatten();
+    let scripts: Vec<PageScript> = policy.into_iter().chain(site).collect();
+    keys.extend(scripts.iter().map(|script| script.key.clone()));
+    scripts
 }
 
 pub fn curl() -> Command {
@@ -169,19 +297,43 @@ pub fn curl() -> Command {
 mod tests {
     use super::*;
 
+    fn kinds(rules: &NamedRules) -> Vec<String> {
+        let rules: Vec<serde_json::Value> = serde_json::from_str(rules.json.as_ref().unwrap()).unwrap();
+        rules.iter().map(|rule| rule["action"]["type"].as_str().unwrap().to_owned()).collect()
+    }
+
     #[test]
-    fn converts_blocking_hiding_and_exceptions() {
-        let list = "||ads.test^$third-party\n@@||ads.test/fine.js\n##.ad\nnews.test#@#.ad";
-        let lists = [(list.to_owned(), false)];
-        let kinds = |types| {
-            let rules: Vec<serde_json::Value> = serde_json::from_str(&convert(&lists, types)).unwrap();
-            let kind = |rule: &serde_json::Value| rule["action"]["type"].as_str().unwrap().to_owned();
-            rules.iter().map(kind).collect::<std::collections::BTreeSet<_>>()
-        };
-        let blocking = kinds(RuleTypes::NetworkOnly);
-        assert!(blocking.contains("block") && blocking.contains("ignore-previous-rules"), "{blocking:?}");
-        assert!(!blocking.contains("css-display-none"), "{blocking:?}");
-        let hiding = kinds(RuleTypes::CosmeticOnly);
-        assert!(hiding.contains("css-display-none") && !hiding.contains("block"), "{hiding:?}");
+    fn converts_blocking_and_hiding_apart() {
+        let lists = [("||ads.test^$third-party\n@@||ads.test/fine.js\n##.ad\nnews.test#@#.ad".to_owned(), false)];
+        let blocking = convert(&lists, RuleTypes::NetworkOnly, "blocking", MAX_RULES);
+        let blocking = kinds(&blocking[0]);
+        assert!(blocking.iter().any(|kind| kind == "block"), "{blocking:?}");
+        assert!(blocking.iter().any(|kind| kind == "ignore-previous-rules"), "{blocking:?}");
+        let hiding = convert(&lists, RuleTypes::CosmeticOnly, HIDING, MAX_RULES);
+        assert!(kinds(&hiding[0]).iter().all(|kind| kind != "block"));
+        assert!(convert(&lists[..0], RuleTypes::NetworkOnly, "blocking", MAX_RULES).is_empty());
+    }
+
+    #[test]
+    fn exempts_sites_from_generic_hiding() {
+        let rules = "##.ad\n@@||A.test^$generichide\n@@*$ghide,domain=b.test|~c.test|d.*\n@@||e.test/x$ghide\n\
+                     @@||f.test^$script\n@@||g.test^$elemhide";
+        let lists = [(rules.to_owned(), false)];
+        assert_eq!(generic_hiding_exceptions(&lists), ["*a.test", "*b.test"]);
+        let hiding = convert(&lists, RuleTypes::CosmeticOnly, HIDING, MAX_RULES);
+        assert_eq!(kinds(&hiding[0]), ["css-display-none", "ignore-previous-rules"]);
+        assert!(hiding[0].json.as_ref().unwrap().contains(r#""if-domain":["*a.test","*b.test"]"#));
+    }
+
+    #[test]
+    fn repeats_exceptions_in_every_part() {
+        let rules: String = (0..20).map(|index| format!("||ads{index}.test^$script,third-party\n")).collect();
+        let lists = [(format!("{rules}@@||ads1.test/fine.js$script\n"), false)];
+        let parts = convert(&lists, RuleTypes::NetworkOnly, "blocking", 10);
+        assert!(parts.len() > 2);
+        for part in &parts {
+            let kinds = kinds(part);
+            assert!(kinds.len() <= 10 && kinds.last().unwrap() == "ignore-previous-rules", "{kinds:?}");
+        }
     }
 }

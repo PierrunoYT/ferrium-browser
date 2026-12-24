@@ -36,7 +36,7 @@ use objc2_foundation::{
 use objc2_web_kit::{
     WKContentRuleList, WKContentRuleListStore, WKFindConfiguration, WKFindResult, WKFrameInfo,
     WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKUIDelegate,
-    WKUserScript, WKUserScriptInjectionTime, WKWebView,
+    WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView,
 };
 use tao::{
     event_loop::{EventLoop, EventLoopProxy},
@@ -49,7 +49,7 @@ use wry::{
 
 use super::{
     bounds::{page_bounds, shell_bounds},
-    rules::{Filter, Installation, PreparedList, RULE_SETS, ScriptedHosts, script_for},
+    rules::{Installation, NamedRules, PreparedList, TabScripts, new_scripts},
 };
 use crate::{Command, FindQuery, Panel, TabId, UserEvent, blocker::Blocker};
 
@@ -139,6 +139,13 @@ impl Host {
         opener: Option<Opener>,
     ) -> wry::Result<WebView> {
         if let Some(opener) = opener {
+            // Otherwise the popup shares the one of the page that opens it, whose rules and scripts would go
+            // when the popup gets its own.
+            let mtm = MainThreadMarker::new().ok_or(wry::Error::NotMainThread)?;
+            unsafe {
+                let own = WKUserContentController::new(mtm);
+                opener.target_configuration.setUserContentController(&own);
+            }
             builder = builder.with_webview_configuration(opener.target_configuration);
         }
         let tab = builder
@@ -315,7 +322,8 @@ pub fn popup_response(tab: &WebView) -> NewWindowResponse {
 
 /// Objects that WebKit only refers to weakly. They must live as long as the tab.
 pub struct Hooks {
-    hosts: ScriptedHosts,
+    id: TabId,
+    scripts: TabScripts,
     _observer: Retained<Observer>,
     _navigation: Retained<NavigationDelegate>,
     _ui: Retained<UiDelegate>,
@@ -334,7 +342,7 @@ pub fn attach_tab(
         webview.configuration().preferences().setJavaScriptCanOpenWindowsAutomatically(false);
 
         let navigation = webview.navigationDelegate().expect("wry sets a navigation delegate");
-        let hosts = ScriptedHosts::default();
+        let scripts = TabScripts::default();
         let navigation = NavigationDelegate::new(
             mtm,
             NavigationDelegateIvars {
@@ -342,7 +350,7 @@ pub fn attach_tab(
                 id,
                 proxy: proxy.clone(),
                 blocker: blocker.clone(),
-                hosts: hosts.clone(),
+                scripts: scripts.clone(),
             },
         );
         webview.setNavigationDelegate(Some(ProtocolObject::from_ref(&*navigation)));
@@ -350,7 +358,7 @@ pub fn attach_tab(
         let ui = UiDelegate::new(mtm, ui, id, proxy.clone());
         webview.setUIDelegate(Some(ProtocolObject::from_ref(&*ui)));
         let observer = Observer::new(mtm, webview, id, proxy.clone());
-        Ok(Hooks { hosts, _observer: observer, _navigation: navigation, _ui: ui })
+        Ok(Hooks { id, scripts, _observer: observer, _navigation: navigation, _ui: ui })
     }
 }
 
@@ -358,7 +366,7 @@ pub fn is_loading(tab: &WebView) -> bool {
     unsafe { tab.webview().isLoading() }
 }
 
-pub fn reload_without_cache(tab: &WebView) -> wry::Result<()> {
+pub fn reload_without_cache(tab: &WebView, _hooks: &Hooks, _page: &str) -> wry::Result<()> {
     unsafe { tab.webview().reloadFromOrigin() };
     Ok(())
 }
@@ -375,22 +383,23 @@ pub type RuleSet = Retained<WKContentRuleList>;
 pub fn install_list(blocker: &Rc<Blocker>, list: PreparedList, proxy: &EventLoopProxy<UserEvent>) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let Some(store) = (unsafe { WKContentRuleListStore::defaultStore(mtm) }) else { return };
-    let (installation, json) = Installation::new(blocker, list, proxy);
-    let mut json = json.into_iter().flatten().map(|json| NSString::from_str(&json));
-    let installed = RcBlock::new(move |rules: *mut WKContentRuleList, error: *mut NSError| {
-        let rules = unsafe { Retained::retain(rules) }.ok_or_else(|| {
-            let error = unsafe { error.as_ref() };
-            error.map(|error| error.localizedDescription().to_string()).unwrap_or_default()
+    let (installation, rules) = Installation::new(blocker, list, proxy);
+    for NamedRules { name, json } in rules {
+        let ns_name = NSString::from_str(&name);
+        let installation = installation.clone();
+        let installed = RcBlock::new(move |rules: *mut WKContentRuleList, error: *mut NSError| {
+            let rules = unsafe { Retained::retain(rules) }.ok_or_else(|| {
+                let error = unsafe { error.as_ref() };
+                error.map(|error| error.localizedDescription().to_string()).unwrap_or_default()
+            });
+            installation.borrow_mut().add(&name, rules);
         });
-        installation.borrow_mut().add(rules);
-    });
-    for (name, _) in RULE_SETS {
-        let name = NSString::from_str(name);
+        let name = ns_name;
         unsafe {
-            if let Some(json) = json.next() {
+            if let Some(json) = json {
                 store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
                     Some(&name),
-                    Some(&json),
+                    Some(&NSString::from_str(&json)),
                     Some(&installed),
                 );
             } else {
@@ -402,45 +411,54 @@ pub fn install_list(blocker: &Rc<Blocker>, list: PreparedList, proxy: &EventLoop
 
 /// Blocks ads from now on, if that is wanted on this page.
 pub fn apply_filter(tab: &WebView, hooks: &Hooks, blocker: &Blocker, page: &str) {
-    set_filter(&tab.webview(), &hooks.hosts, blocker, page);
+    set_filter(&tab.webview(), hooks.id, &hooks.scripts, blocker, page);
+}
+
+/// The next page may have failed or become a download, so that this one stays.
+pub fn restore_filter(tab: &WebView, hooks: &Hooks, blocker: &Blocker, page: &str) {
+    if !hooks.scripts.borrow().is_for(hooks.id, page) {
+        apply_filter(tab, hooks, blocker, page);
+    }
 }
 
 fn address(webview: &WKWebView) -> Option<String> {
     Some(unsafe { webview.URL() }?.absoluteString()?.to_string())
 }
 
-fn set_filter_for_next_page(webview: &WKWebView, hosts: &ScriptedHosts, blocker: &Blocker) {
+fn set_filter_for_next_page(webview: &WKWebView, ivars: &NavigationDelegateIvars) {
+    let NavigationDelegateIvars { id, scripts, blocker, .. } = ivars;
     if let Some(url) = address(webview) {
-        set_filter(webview, hosts, blocker, &url);
+        set_filter(webview, *id, scripts, blocker, &url);
     }
 }
 
-fn set_filter(webview: &WKWebView, hosts: &ScriptedHosts, blocker: &Blocker, page: &str) {
+fn set_filter(webview: &WKWebView, id: TabId, scripts: &TabScripts, blocker: &Blocker, page: &str) {
     unsafe {
         let content = webview.configuration().userContentController();
         content.removeAllContentRuleLists();
-        if let Some(Filter { rules, .. }) = &*blocker.filter.borrow()
+        if let Some(filter) = &*blocker.filter.borrow()
             && blocker.is_active_on(page)
         {
-            rules.iter().for_each(|rules| content.addContentRuleList(rules));
+            filter.rules_for(page).for_each(|rules| content.addContentRuleList(rules));
         }
         // The scripts that wry adds only serve its IPC, which pages must not have.
         content.removeAllUserScripts();
     }
-    hosts.borrow_mut().clear();
-    add_script(webview, hosts, blocker, page, page);
+    scripts.borrow_mut().start(id, page);
+    add_scripts(webview, scripts, blocker, page, page);
 }
 
-fn add_script(webview: &WKWebView, hosts: &ScriptedHosts, blocker: &Blocker, page: &str, url: &str) {
-    let Some(script) = script_for(blocker, hosts, page, url) else { return };
-    unsafe {
-        let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
-            WKUserScript::alloc(webview.mtm()),
-            &NSString::from_str(&script),
-            WKUserScriptInjectionTime::AtDocumentStart,
-            false,
-        );
-        webview.configuration().userContentController().addUserScript(&script);
+fn add_scripts(webview: &WKWebView, scripts: &TabScripts, blocker: &Blocker, page: &str, url: &str) {
+    for script in new_scripts(blocker, scripts, page, url) {
+        unsafe {
+            let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+                WKUserScript::alloc(webview.mtm()),
+                &NSString::from_str(&script.source),
+                WKUserScriptInjectionTime::AtDocumentStart,
+                false,
+            );
+            webview.configuration().userContentController().addUserScript(&script);
+        }
     }
 }
 
@@ -631,7 +649,7 @@ struct NavigationDelegateIvars {
     id: TabId,
     proxy: EventLoopProxy<UserEvent>,
     blocker: Rc<Blocker>,
-    hosts: ScriptedHosts,
+    scripts: TabScripts,
 }
 
 define_class!(
@@ -665,11 +683,12 @@ define_class!(
             action: &WKNavigationAction,
             decide: &Block<dyn Fn(WKNavigationActionPolicy)>,
         ) {
-            let NavigationDelegateIvars { inner, blocker, hosts, .. } = self.ivars();
+            let NavigationDelegateIvars { inner, blocker, scripts, .. } = self.ivars();
+            // The page itself starts over with its own scripts, and a new window has none of these.
+            let frame = unsafe { action.targetFrame() }.filter(|frame| !unsafe { frame.isMainFrame() });
             let url = unsafe { action.request() }.URL().and_then(|url| url.absoluteString());
-            // Also called for the page itself, which starts over with its own script.
-            if let (Some(page), Some(url)) = (address(webview), url) {
-                add_script(webview, hosts, blocker, &page, &url.to_string());
+            if let (Some(_), Some(page), Some(url)) = (frame, address(webview), url) {
+                add_scripts(webview, scripts, blocker, &page, &url.to_string());
             }
             unsafe {
                 inner.webView_decidePolicyForNavigationAction_decisionHandler(webview, action, decide);
@@ -678,17 +697,16 @@ define_class!(
 
         #[unsafe(method(webView:didStartProvisionalNavigation:))]
         fn started(&self, webview: &WKWebView, navigation: Option<&WKNavigation>) {
-            let NavigationDelegateIvars { inner, blocker, hosts, .. } = self.ivars();
+            let NavigationDelegateIvars { inner, .. } = self.ivars();
             if inner.respondsToSelector(sel!(webView:didStartProvisionalNavigation:)) {
                 unsafe { inner.webView_didStartProvisionalNavigation(webview, navigation) };
             }
-            set_filter_for_next_page(webview, hosts, blocker);
+            set_filter_for_next_page(webview, self.ivars());
         }
 
         #[unsafe(method(webView:didReceiveServerRedirectForProvisionalNavigation:))]
         fn redirected(&self, webview: &WKWebView, _navigation: Option<&WKNavigation>) {
-            let NavigationDelegateIvars { blocker, hosts, .. } = self.ivars();
-            set_filter_for_next_page(webview, hosts, blocker);
+            set_filter_for_next_page(webview, self.ivars());
         }
 
         #[unsafe(method(webView:didCommitNavigation:))]

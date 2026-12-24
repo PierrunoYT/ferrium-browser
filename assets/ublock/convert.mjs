@@ -50,7 +50,8 @@ for (const [name, { alias, params }] of redirects) {
   resources.push({
     name,
     aliases: free.slice(1),
-    kind: { mime: TYPES[extname(name)] ?? "application/octet-stream" },
+    // The one without an extension is empty.
+    kind: { mime: TYPES[extname(name)] ?? "text/plain" },
     content: encode(readFileSync(join(folder, name))),
   });
 }

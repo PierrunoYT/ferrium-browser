@@ -7,7 +7,9 @@
 
 use std::{
     cell::{Cell, RefCell},
-    fs, io,
+    fs,
+    hash::{DefaultHasher, Hash, Hasher},
+    io,
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
@@ -16,6 +18,7 @@ use std::{
 
 use adblock::{
     FilterSet,
+    filters::cosmetic,
     lists::{ParseOptions, RuleTypes},
     request::Request,
     resources::PermissionMask,
@@ -29,15 +32,16 @@ use crate::{
     profile::{lock, replace_file},
 };
 
-struct List {
-    file: &'static str,
-    url: &'static str,
+#[derive(Clone, Copy)]
+struct List<'a> {
+    file: &'a str,
+    url: &'a str,
     /// Whether its rules may run the scripts that can change anything on a page. As in uBlock Origin, only
     /// its own lists may.
     trusted: bool,
 }
 
-const LISTS: [List; 9] = [
+const LISTS: [List<'static>; 9] = [
     List {
         file: "ublock-filters.txt",
         url: "https://ublockorigin.github.io/uAssets/filters/filters.min.txt",
@@ -87,6 +91,8 @@ const LISTS: [List; 9] = [
 /// Sites change to get around the rules, and the lists follow within hours. Lists that are still the same
 /// are not downloaded again.
 const LIST_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
+/// In bytes. The largest default list has a twentieth of this.
+const MAX_LIST_SIZE: &str = "50000000";
 const RETRY: Duration = Duration::from_secs(10 * 60);
 const CHECK_AGAIN: Duration = Duration::from_secs(60 * 60);
 /// How often to look whether the worker has finished.
@@ -99,13 +105,40 @@ struct Settings {
     enabled: bool,
     /// Where the user allows ads, without `www.`.
     allowed_sites: Vec<String>,
+    /// Written by the user or made with the element picker, one per line.
+    #[serde(default)]
+    rules: String,
+    /// The addresses of the lists that the user added.
+    #[serde(default)]
+    lists: Vec<String>,
 }
 
 impl Settings {
     fn read(file: &Path) -> Self {
         let saved = fs::read(file).ok().and_then(|json| serde_json::from_slice(&json).ok());
-        saved.unwrap_or(Self { enabled: true, allowed_sites: Vec::new() })
+        let new = Self { enabled: true, allowed_sites: Vec::new(), rules: String::new(), lists: Vec::new() };
+        saved.unwrap_or(new)
     }
+}
+
+/// The lists that the user added.
+#[derive(Clone)]
+struct AddedList {
+    file: String,
+    url: String,
+}
+
+impl AddedList {
+    fn new(url: &str) -> Self {
+        let mut hasher = DefaultHasher::new();
+        url.hash(&mut hasher);
+        Self { file: format!("added-{:016x}.txt", hasher.finish()), url: url.to_owned() }
+    }
+}
+
+fn all_lists(added: &[AddedList]) -> impl Iterator<Item = List<'_>> {
+    let added = added.iter().map(|AddedList { file, url }| List { file, url, trusted: false });
+    LISTS.into_iter().chain(added)
 }
 
 /// The rules of a list that apply to Ferrium, and whether it is trusted.
@@ -128,6 +161,8 @@ pub struct Blocker {
     /// Reads or downloads the lists, and prepares them.
     worker: RefCell<Option<Receiver<Update>>>,
     list_loaded: Cell<bool>,
+    /// Whether the user changed the rules or lists after the worker read them.
+    outdated: Cell<bool>,
     next_check: Cell<Instant>,
 }
 
@@ -142,6 +177,7 @@ impl Blocker {
             filter: RefCell::new(None),
             worker: RefCell::new(None),
             list_loaded: Cell::new(false),
+            outdated: Cell::new(false),
             next_check: Cell::new(Instant::now()),
         };
         if blocker.has_lists() {
@@ -150,8 +186,11 @@ impl Blocker {
         blocker
     }
 
+    /// Whether there is anything to block with before a download.
     fn has_lists(&self) -> bool {
-        LISTS.iter().any(|list| self.lists_folder.join(list.file).exists())
+        let Settings { rules, lists, .. } = &*self.settings.borrow();
+        let added: Vec<AddedList> = lists.iter().map(|url| AddedList::new(url)).collect();
+        !rules.trim().is_empty() || all_lists(&added).any(|list| self.lists_folder.join(list.file).exists())
     }
 
     /// Waits for the lists that `open` reads, so that they also cover the first page.
@@ -163,21 +202,76 @@ impl Blocker {
 
     fn finish(&self, Update { list, error }: Update) -> Option<platform::PreparedList> {
         let now = Instant::now();
-        if list.is_some() {
-            self.list_loaded.set(true);
+        if let Some(error) = &error {
+            eprintln!("ferrium: cannot update the ad blocker: {error}");
+        }
+        if self.outdated.get() {
+            // The user has changed something since, which must not wait for the next download.
+            self.next_check.set(now);
+            return None;
         }
         self.next_check.set(if error.is_some() { now + RETRY } else { now });
-        if let Some(error) = error {
-            eprintln!("ferrium: cannot update the ad blocker: {error}");
+        if list.is_some() {
+            self.list_loaded.set(true);
         }
         list
     }
 
-    /// Loads the list again, because WebKit lost what it had compiled.
-    #[cfg(not(windows))]
+    /// Reads the lists again, because the user changed them or because WebKit lost what it had compiled.
     pub fn reload_list(&self) {
+        self.outdated.set(true);
         self.list_loaded.set(false);
         self.next_check.set(Instant::now());
+    }
+
+    pub fn rules(&self) -> String {
+        self.settings.borrow().rules.clone()
+    }
+
+    pub fn set_rules(&self, rules: String) -> io::Result<()> {
+        self.change(|settings| settings.rules = rules)?;
+        self.reload_list();
+        Ok(())
+    }
+
+    /// Hides what matches the selector on the site of the page. The selector comes from the page, so it may
+    /// be anything. Returns whether it was accepted.
+    pub fn hide_on(&self, page: &str, selector: &str) -> io::Result<bool> {
+        let Some(site) = site(page).filter(|_| is_plain_selector(selector)) else { return Ok(false) };
+        self.change(|settings| {
+            if !settings.rules.is_empty() && !settings.rules.ends_with('\n') {
+                settings.rules.push('\n');
+            }
+            settings.rules.push_str(&format!("{site}##{selector}\n"));
+        })?;
+        self.reload_list();
+        Ok(true)
+    }
+
+    /// The addresses of the added lists, and whether each has been downloaded.
+    pub fn added_lists(&self) -> Vec<(String, bool)> {
+        let exists = |url: &String| self.lists_folder.join(AddedList::new(url).file).exists();
+        self.settings.borrow().lists.iter().map(|url| (url.clone(), exists(url))).collect()
+    }
+
+    /// Returns `false` if this is not the address of a list.
+    pub fn add_list(&self, address: &str) -> io::Result<bool> {
+        let url = Url::parse(address.trim()).ok().filter(|url| url.scheme() == "https");
+        let Some(url) = url.map(String::from) else { return Ok(false) };
+        self.change(|settings| {
+            if !settings.lists.contains(&url) {
+                settings.lists.push(url);
+            }
+        })?;
+        self.reload_list();
+        Ok(true)
+    }
+
+    pub fn remove_list(&self, url: &str) -> io::Result<()> {
+        self.change(|settings| settings.lists.retain(|list| list != url))?;
+        let _ = fs::remove_file(self.lists_folder.join(AddedList::new(url).file));
+        self.reload_list();
+        Ok(())
     }
 
     pub fn is_enabled(&self) -> bool {
@@ -200,7 +294,7 @@ impl Blocker {
     pub fn blocks_popup(&self, page: &str, url: &str) -> bool {
         self.is_active_on(page)
             && self.filter.borrow().as_ref().is_some_and(|filter| {
-                Request::new(url, page, "popup", "").is_ok_and(|request| {
+                Request::new(url, page, "popup", "get").is_ok_and(|request| {
                     platform::engine(filter).check_network_request(&request).should_block()
                 })
             })
@@ -265,21 +359,40 @@ impl Blocker {
         }
         // Old lists are better than none until the new ones have arrived.
         let read = !self.list_loaded.get() && self.has_lists();
-        if !self.is_enabled() || (!read && !LISTS.iter().any(|list| is_outdated(list, &self.lists_folder))) {
+        let folder = self.lists_folder.clone();
+        let Settings { rules, lists, .. } = self.settings.borrow().clone();
+        let added: Vec<AddedList> = lists.iter().map(|url| AddedList::new(url)).collect();
+        if !self.is_enabled() || (!read && !all_lists(&added).any(|list| is_outdated(list, &folder))) {
             self.next_check.set(now + CHECK_AGAIN);
             return (self.next_check.get(), None);
         }
+        self.outdated.set(false);
         let (sender, receiver) = mpsc::channel();
-        let folder = self.lists_folder.clone();
         thread::spawn(move || {
-            let (changed, error) = if read { (true, None) } else { download_lists(&folder) };
-            let lists = if changed { read_lists(&folder) } else { Vec::new() };
-            let list = (!lists.is_empty()).then(|| platform::prepare_list(lists));
+            let (changed, error) = if read { (true, None) } else { download_lists(&folder, &added) };
+            let list = changed.then(|| {
+                let mut lists = read_lists(&folder, &added);
+                lists.push((translate(&rules), true));
+                platform::prepare_list(lists)
+            });
             let _ = sender.send(Update { list, error });
         });
         *self.worker.borrow_mut() = Some(receiver);
         (now + WORKER_CHECK, None)
     }
+}
+
+/// Whether a rule with this selector can only hide elements, rather than run scripts or change styles.
+fn is_plain_selector(selector: &str) -> bool {
+    use cosmetic::{CosmeticFilter, CosmeticFilterMask};
+    let rule = format!("example.com##{selector}");
+    selector.len() < 1000
+        && !selector.contains(char::is_control)
+        && CosmeticFilter::parse(&rule, false, PermissionMask::default()).is_ok_and(|rule| {
+            rule.action.is_none()
+                && !rule.mask.contains(CosmeticFilterMask::SCRIPT_INJECT)
+                && rule.plain_css_selector().is_some()
+        })
 }
 
 /// The site of a web page, or `None` for other pages.
@@ -296,16 +409,16 @@ fn belongs_to(host: &str, site: &str) -> bool {
     host.strip_suffix(site).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
 }
 
-fn is_outdated(list: &List, folder: &Path) -> bool {
+fn is_outdated(list: List, folder: &Path) -> bool {
     let modified = fs::metadata(folder.join(list.file)).and_then(|file| file.modified());
     // A date in the future counts as new.
     modified.map_or(true, |modified| modified.elapsed().unwrap_or_default() > LIST_LIFETIME)
 }
 
 /// Downloads the outdated lists. Returns whether any has changed, and one of the errors.
-fn download_lists(folder: &Path) -> (bool, Option<io::Error>) {
+fn download_lists(folder: &Path, added: &[AddedList]) -> (bool, Option<io::Error>) {
     let results: Vec<io::Result<bool>> = thread::scope(|scope| {
-        let outdated = LISTS.iter().filter(|list| is_outdated(list, folder));
+        let outdated = all_lists(added).filter(|list| is_outdated(*list, folder));
         let downloads: Vec<_> =
             outdated.map(|list| scope.spawn(move || download_list(list, folder))).collect();
         let failed = |_| Err(io::Error::other("the download crashed"));
@@ -316,21 +429,22 @@ fn download_lists(folder: &Path) -> (bool, Option<io::Error>) {
 }
 
 /// Uses the `curl` of the system, which keeps its encryption up to date. Returns whether the list is new.
-fn download_list(list: &List, folder: &Path) -> io::Result<bool> {
+fn download_list(list: List, folder: &Path) -> io::Result<bool> {
     fs::create_dir_all(folder)?;
     let file = folder.join(list.file);
     let _lock = lock(&file)?;
     let new = file.with_extension("download");
     let _ = fs::remove_file(&new);
     let mut curl = platform::curl();
-    curl.args(["--silent", "--show-error", "--fail", "--location", "--proto", "=https"])
+    // Without `--globoff`, brackets and braces in an address stand for several addresses.
+    curl.args(["--silent", "--show-error", "--fail", "--location", "--globoff", "--proto", "=https"])
         .args(["--compressed", "--max-time", "120", "--output"])
         .arg(&new);
     if file.exists() {
         // The server only sends a list that has changed since.
         curl.arg("--time-cond").arg(&file);
     }
-    let output = curl.arg(list.url).output()?;
+    let output = curl.args(["--max-filesize", MAX_LIST_SIZE]).arg(list.url).output()?;
     let fail = |reason: &str| Err(io::Error::other(format!("{}: {reason}", list.url)));
     if !output.status.success() {
         return fail(String::from_utf8_lossy(&output.stderr).trim());
@@ -350,12 +464,13 @@ fn download_list(list: &List, folder: &Path) -> io::Result<bool> {
 
 /// A network that wants a login first may answer a download with its own page.
 fn is_list(text: &str) -> bool {
-    text.starts_with(['[', '!'])
+    let text = text.trim_start_matches(|c: char| c == '\u{feff}' || c.is_whitespace());
+    !text.is_empty() && !text.starts_with(['<', '{'])
 }
 
 /// Removes damaged files, so that they are downloaded again.
-fn read_lists(folder: &Path) -> Vec<ListText> {
-    let read = |list: &List| {
+fn read_lists(folder: &Path, added: &[AddedList]) -> Vec<ListText> {
+    let read = |list: List| {
         let file = folder.join(list.file);
         let text = fs::read(&file).ok()?;
         match String::from_utf8(text) {
@@ -366,7 +481,7 @@ fn read_lists(folder: &Path) -> Vec<ListText> {
             }
         }
     };
-    LISTS.iter().filter_map(read).collect()
+    all_lists(added).filter_map(read).collect()
 }
 
 pub fn parse_lists(lists: &[ListText], rule_types: RuleTypes, for_webkit: bool) -> FilterSet {
@@ -384,6 +499,72 @@ pub fn parse_lists(lists: &[ListText], rule_types: RuleTypes, for_webkit: bool) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepts_only_selectors_from_pages() {
+        for selector in ["#ad", ".a.b", "div > p:nth-of-type(2)", "[title=\"x\"]", "#a\\:b"] {
+            assert!(is_plain_selector(selector), "{selector}");
+        }
+        for selector in [
+            "",
+            "+js(set, a, 1)",
+            "^script",
+            ".a\nevil.test##+js(set, a, 1)",
+            ".a:style(background: url(https://evil.test/))",
+            ".a:remove()",
+            ".a { } body",
+        ] {
+            assert!(!is_plain_selector(selector), "{selector}");
+        }
+    }
+
+    #[test]
+    fn keeps_rules_and_lists_of_the_user() {
+        let folder = std::env::temp_dir().join(format!("ferrium-rules-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        // The settings of an earlier version.
+        fs::write(folder.join("adblock.json"), r#"{"enabled":true,"allowed_sites":["a.test"]}"#).unwrap();
+        let blocker = Blocker::open(&folder);
+        blocker.set_rules("||ads.test^".into()).unwrap();
+        assert!(blocker.hide_on("https://www.news.test/x", "#ad").unwrap());
+        assert!(!blocker.hide_on("https://www.news.test/x", "+js(set, a, 1)").unwrap());
+        assert!(!blocker.add_list("http://lists.test/a.txt").unwrap());
+        assert!(blocker.add_list(" https://lists.test/a.txt ").unwrap());
+
+        let blocker = Blocker::open(&folder);
+        assert_eq!(blocker.rules(), "||ads.test^\nnews.test###ad\n");
+        assert_eq!(blocker.allowed_sites(), ["a.test"]);
+        assert_eq!(blocker.added_lists(), [("https://lists.test/a.txt".to_owned(), false)]);
+        blocker.remove_list("https://lists.test/a.txt").unwrap();
+        assert!(blocker.added_lists().is_empty());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn uses_rules_without_lists_and_never_an_outdated_filter() {
+        let folder = std::env::temp_dir().join(format!("ferrium-offline-{}", std::process::id()));
+        let blocker = Blocker::open(&folder);
+        assert!(blocker.first_list().is_none(), "there is nothing to read yet");
+        blocker.set_rules("||ads.test^".into()).unwrap();
+        blocker.update();
+        blocker.set_rules("||other.test^".into()).unwrap();
+        let first = blocker.worker.borrow_mut().take().unwrap().recv().unwrap();
+        assert!(first.list.is_some() && blocker.finish(first).is_none());
+        blocker.update();
+        let second = blocker.worker.borrow_mut().take().unwrap().recv().unwrap();
+        assert!(blocker.finish(second).is_some());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn tells_lists_from_other_answers() {
+        for list in ["[Adblock Plus 2.0]", "! Title", "\u{feff}! Title", "||ads.test^", "# hosts", "\n##.ad"] {
+            assert!(is_list(list), "{list}");
+        }
+        for other in ["", " \n", "<!doctype html>", "{\"error\": 1}"] {
+            assert!(!is_list(other), "{other}");
+        }
+    }
 
     #[test]
     fn allows_ads_on_chosen_sites_and_their_subdomains() {

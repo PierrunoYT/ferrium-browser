@@ -3,36 +3,23 @@
 // Additional permission under GPLv3 section 7: see LICENSE-EXCEPTION.md.
 
 // Runs in web pages, before their own scripts. Applies the rules of the ad blocker that need more than
-// CSS, such as hiding whatever contains a certain text. `rules` has the format of the `adblock` crate.
-// `policies` are Content Security Policies, separated by commas.
-(css, rules, policies) => {
-  if (policies) {
-    const add = () => {
-      for (const policy of document.head ? policies.split(",") : []) {
-        const meta = document.createElement("meta");
-        meta.httpEquiv = "Content-Security-Policy";
-        meta.content = policy;
-        document.head.prepend(meta);
-      }
-      return document.head !== null;
-    };
-    // The parser lets observers run before the first script of the page.
-    if (!add()) {
-      new MutationObserver((_, observer) => { if (add()) observer.disconnect(); })
-        .observe(document, { childList: true, subtree: true });
-    }
-  }
-  const unquote = text => text.replace(/^(["'])(.*)\1$/s, "$2");
+// CSS, such as hiding whatever contains a certain text. `rules` has the format of the `adblock` crate, and
+// the operators work as in uBlock Origin.
+(css, rules) => {
+  const unquote = text => {
+    const [, , inner] = /^(["'])(.*)\1$/s.exec(text) ?? [];
+    return inner === undefined ? text : inner.replace(/\\(["'\\])/g, "$1");
+  };
   // The text to look for, or a regular expression between slashes.
   const matcher = (text, whole = false) => {
-    const [, pattern, flags] = /^\/(.+)\/([a-z]*)$/s.exec(text) ?? [];
+    const [, pattern, flags] = /^\/(.+)\/([imu]*)$/s.exec(text) ?? [];
     if (pattern !== undefined) {
-      const expression = new RegExp(pattern, flags.replace("g", ""));
+      const expression = new RegExp(pattern, flags);
       return value => expression.test(value);
     }
-    const plain = unquote(text);
-    return whole ? value => value === plain : value => value.includes(plain);
+    return whole ? value => value === text : value => value.includes(text);
   };
+  // The value keeps its quotes, as `content` has them, too.
   const matchesStyle = pseudo => argument => {
     const [, name, value] = /^\s*([^:]+?)\s*:\s*(.+?)\s*$/s.exec(argument);
     const matches = matcher(value, true);
@@ -41,20 +28,20 @@
   // Each makes a function that tells whether to keep an element.
   const filters = {
     "has-text": argument => {
-      const matches = matcher(argument);
+      const matches = matcher(unquote(argument));
       return node => matches(node.textContent);
     },
     "matches-attr": argument => {
-      const [, name, value] = /^("[^"]*"|'[^']*'|\/.+?\/[a-z]*|[^=]+)(?:=(.+))?$/s.exec(argument);
-      const matchesName = matcher(name, true);
-      const matchesValue = value === undefined ? () => true : matcher(value, true);
+      const [, name, value] = /^\s*("[^"]*"|'[^']*'|\/.+?\/[imu]*|[^=]+?)\s*(?:=\s*(.*?)\s*)?$/s.exec(argument);
+      const matchesName = matcher(unquote(name), true);
+      const matchesValue = value ? matcher(unquote(value), true) : () => true;
       return node => [...node.attributes].some(({ name, value }) => matchesName(name) && matchesValue(value));
     },
     "matches-css": matchesStyle(null),
     "matches-css-before": matchesStyle("::before"),
     "matches-css-after": matchesStyle("::after"),
     "matches-path": argument => {
-      const matches = matcher(argument);
+      const matches = matcher(unquote(argument));
       return () => matches(location.pathname + location.search);
     },
     "min-text-length": argument => node => node.textContent.length >= Number(argument),
@@ -63,14 +50,16 @@
   const steps = {
     "css-selector": argument => node => {
       if (node === document) return document.querySelectorAll(argument);
+      if (node === document.documentElement) return document.querySelectorAll(`:root${argument}`);
       const parent = node.parentElement;
+      if (!parent) return [];
       // Also works for selectors that start with `+` or `~`, or that restrict the element itself.
-      const own = parent && `:scope > :nth-child(${[...parent.children].indexOf(node) + 1})`;
-      return own ? parent.querySelectorAll(own + argument) : [];
+      return parent.querySelectorAll(`:scope > :nth-child(${[...parent.children].indexOf(node) + 1})${argument}`);
     },
     "upward": argument => {
+      if (!/^\d+$/.test(argument)) return node => [node.parentElement?.closest(argument)];
       const levels = Number(argument);
-      if (!Number.isInteger(levels)) return node => [node.parentElement?.closest(argument)];
+      if (levels < 1 || levels > 255) throw new RangeError(argument);
       return node => {
         for (let level = 0; node && level < levels; level++) node = node.parentElement;
         return [node];
@@ -84,7 +73,12 @@
   const compile = ({ type, arg }) => {
     if (filters[type]) {
       const keep = filters[type](arg);
-      return nodes => nodes.filter(node => node === document ? type === "matches-path" && keep(node) : keep(node));
+      return nodes => nodes.flatMap(node => {
+        if (node !== document) return keep(node) ? [node] : [];
+        // A rule may start with an operator. The others would match the whole page, or take too long.
+        if (type === "matches-path") return keep(node) ? [node] : [];
+        return type === "matches-attr" ? [...document.querySelectorAll("*")].filter(keep) : [];
+      });
     }
     const step = steps[type](arg);
     return nodes => [...new Set(nodes.flatMap(node => [...step(node)]))].filter(node => node?.nodeType === 1);
@@ -100,18 +94,20 @@
     }
     try {
       const rule = { operators: selector.map(compile), marked: new Set() };
+      // Hiding an element changes its style, so that it would not match any more and come back.
+      rule.keeps = selector.some(({ type }) => type.startsWith("matches-css"));
       if (style !== null) {
         rule.mark = mark();
         css += `[${rule.mark}] { ${style} }\n`;
       } else if (action.type === "remove") {
         rule.act = node => node.remove();
       } else if (action.type === "remove-attr") {
-        const matches = matcher(action.arg, true);
+        const matches = matcher(unquote(action.arg), true);
         rule.act = node => {
           for (const name of node.getAttributeNames()) if (matches(name)) node.removeAttribute(name);
         };
       } else {
-        const matches = matcher(action.arg, true);
+        const matches = matcher(unquote(action.arg), true);
         rule.act = node => {
           for (const name of [...node.classList]) if (matches(name)) node.classList.remove(name);
         };
@@ -130,7 +126,14 @@
     // WebKit has this since Safari 16.4.
     const style = document.createElement("style");
     style.textContent = css;
-    document.documentElement?.append(style);
+    const add = () => {
+      document.documentElement?.append(style);
+      return style.isConnected;
+    };
+    if (!add()) {
+      new MutationObserver((_, observer) => { if (add()) observer.disconnect(); })
+        .observe(document, { childList: true });
+    }
   }
   if (!compiled.length) return;
 
@@ -148,14 +151,15 @@
         continue;
       }
       // An element may stop matching, such as when a site reuses it for something else.
-      const next = new Set(nodes);
+      const next = new Set(rule.keeps ? [...rule.marked, ...nodes] : nodes);
       for (const node of rule.marked) if (!next.has(node)) node.removeAttribute(rule.mark);
       for (const node of next) if (!node.hasAttribute(rule.mark)) node.setAttribute(rule.mark, "");
-      rule.marked = next;
+      rule.marked = new Set([...next].filter(node => node.isConnected));
     }
   };
   let waiting = false;
   let pause = 0;
+  const observer = new MutationObserver(() => schedule());
   const schedule = () => {
     if (waiting) return;
     waiting = true;
@@ -163,10 +167,14 @@
       waiting = false;
       const start = performance.now();
       apply();
+      // What the rules did is no reason to apply them again.
+      observer.takeRecords();
       // Slow rules on a busy page get a tenth of the time at most.
       pause = Math.min(2000, Math.max(50, (performance.now() - start) * 9));
     }, pause);
   };
-  new MutationObserver(schedule).observe(document, { childList: true, subtree: true, characterData: true });
+  observer.observe(document, {
+    childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["class", "id", "style"],
+  });
   schedule();
 }

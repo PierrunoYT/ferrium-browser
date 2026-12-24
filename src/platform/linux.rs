@@ -28,11 +28,11 @@ use tao::{
 };
 use webkit2gtk::{
     FindControllerExt, FindOptions, GeolocationPermissionRequest, LoadEvent, NavigationPolicyDecision,
-    NavigationPolicyDecisionExt,
-    NotificationPermissionRequest, PermissionRequest, PermissionRequestExt, PolicyDecisionExt,
-    PolicyDecisionType, ResponsePolicyDecision, ResponsePolicyDecisionExt, URIRequestExt, URIResponseExt,
-    UserContentInjectedFrames, UserContentManagerExt, UserMediaPermissionRequest,
-    UserMediaPermissionRequestExt, UserScript, UserScriptInjectionTime, WebContextExt, WebViewExt, ffi,
+    NavigationPolicyDecisionExt, NotificationPermissionRequest, PermissionRequest, PermissionRequestExt,
+    PolicyDecisionExt, PolicyDecisionType, ResponsePolicyDecision, ResponsePolicyDecisionExt,
+    URIRequestExt, URIResponseExt, UserContentInjectedFrames, UserContentManager, UserContentManagerExt,
+    UserMediaPermissionRequest, UserMediaPermissionRequestExt, UserScript, UserScriptInjectionTime,
+    WebContextExt, WebViewExt, ffi,
 };
 use wry::{
     NewWindowOpener, NewWindowResponse, WebView, WebViewBuilder, WebViewBuilderExtUnix,
@@ -40,7 +40,7 @@ use wry::{
 };
 
 use super::{
-    rules::{Filter, Installation, PreparedList, RULE_SETS, ScriptedHosts, script_for},
+    rules::{Installation, NamedRules, PreparedList, TabScripts, new_scripts},
     shortcuts::{Key, Modifiers, shortcut},
 };
 use crate::{FindQuery, SHELL_HEIGHT, TabId, UserEvent, blocker::Blocker};
@@ -53,7 +53,34 @@ const MAX_MATCHES: u32 = 1000;
 
 pub type Opener = NewWindowOpener;
 
-pub type Hooks = ScriptedHosts;
+/// The key of the `Content` that a webview uses.
+const CONTENT: &str = "ferrium-content";
+
+/// What the ad blocker adds to the pages of a tab.
+pub struct Hooks {
+    id: TabId,
+    content: Content,
+}
+
+impl Drop for Hooks {
+    fn drop(&mut self) {
+        self.content.scripts.borrow_mut().close(self.id);
+    }
+}
+
+/// WebKitGTK gives a tab that a page opens the content manager of that page, and ignores its own.
+#[derive(Clone)]
+struct Content {
+    manager: UserContentManager,
+    scripts: TabScripts,
+}
+
+impl Content {
+    fn of(webview: &webkit2gtk::WebView) -> Option<Self> {
+        // Nothing else uses this key.
+        unsafe { webview.data::<Self>(CONTENT).map(|content| content.as_ref().clone()) }
+    }
+}
 
 pub fn show_error(message: &str) {
     eprintln!("{message}");
@@ -161,10 +188,18 @@ impl Host {
         mut builder: WebViewBuilder,
         opener: Option<Opener>,
     ) -> wry::Result<WebView> {
+        let shared = opener.as_ref().and_then(|opener| Content::of(&opener.webview));
         if let Some(opener) = opener {
             builder = builder.with_related_view(opener.webview);
         }
-        builder.build_gtk(&self.pages)
+        let tab = builder.build_gtk(&self.pages)?;
+        let webview = tab.webview();
+        let own = || {
+            let manager = webview.user_content_manager().expect("wry gives each webview its manager");
+            Content { manager, scripts: TabScripts::default() }
+        };
+        unsafe { webview.set_data(CONTENT, shared.unwrap_or_else(own)) };
+        Ok(tab)
     }
 }
 
@@ -264,14 +299,14 @@ pub fn attach_tab(
     let host = Rc::new(RefCell::new(None));
     let committed = host.clone();
     let events = proxy.clone();
-    let hosts = ScriptedHosts::default();
-    let (frame_hosts, frame_blocker) = (hosts.clone(), blocker.clone());
-    let (page_hosts, blocker) = (hosts.clone(), blocker.clone());
+    let content = Content::of(&webview).expect("`build_tab` sets it");
+    let (frame_content, frame_blocker) = (content.clone(), blocker.clone());
+    let (page_content, blocker) = (content.clone(), blocker.clone());
     webview.connect_load_changed(move |webview, event| {
         if matches!(event, LoadEvent::Started | LoadEvent::Redirected)
             && let Some(url) = webview.uri()
         {
-            set_filter(webview, &page_hosts, &blocker, &url);
+            set_filter(id, &page_content, &blocker, &url);
         }
         if event == LoadEvent::Committed
             && let Some(url) = webview.uri()
@@ -326,7 +361,7 @@ pub fn attach_tab(
             let request = decision.and_then(|decision| decision.navigation_action()?.request());
             // Also called for the page itself, which starts over with its own script.
             if let (Some(page), Some(url)) = (webview.uri(), request.and_then(|request| request.uri())) {
-                add_script(webview, &frame_hosts, &frame_blocker, &page, &url);
+                add_scripts(&frame_content, &frame_blocker, &page, &url);
             }
         }
         if kind != PolicyDecisionType::Response {
@@ -346,7 +381,7 @@ pub fn attach_tab(
     webview.connect_permission_request(move |webview, request| {
         ask_permission(webview, request, host.borrow().as_deref())
     });
-    Ok(hosts)
+    Ok(Hooks { id, content })
 }
 
 /// Compiled rules. The bindings leave them out.
@@ -361,24 +396,23 @@ impl Drop for RuleSet {
 /// Where the rules go when WebKitGTK has loaded or compiled them.
 struct Target {
     installation: Rc<RefCell<Installation>>,
+    name: String,
     compiled: bool,
 }
 
 /// Sends `UserEvent::FilterChanged` when it is done.
 pub fn install_list(blocker: &Rc<Blocker>, list: PreparedList, proxy: &EventLoopProxy<UserEvent>) {
     let Some(folder) = data_dir().map(|folder| folder.join("filters")) else { return };
-    let (installation, json) = Installation::new(blocker, list, proxy);
-    let compiled = json.is_none();
-    let mut json = json.into_iter().flatten().map(glib::Bytes::from_owned);
+    let (installation, rules) = Installation::new(blocker, list, proxy);
     let cancel = ptr::null_mut();
     unsafe {
         let store = ffi::webkit_user_content_filter_store_new(folder.to_glib_none().0);
-        for (name, _) in RULE_SETS {
-            let name = CString::new(name).expect("the name has no zero byte");
-            let target = Target { installation: installation.clone(), compiled };
+        for NamedRules { name, json } in rules {
+            let c_name = CString::new(&*name).expect("the name has no zero byte");
+            let target = Target { installation: installation.clone(), name, compiled: json.is_none() };
             let data = Box::into_raw(Box::new(target)).cast();
-            let (name, done) = (name.as_ptr(), Some(installed as _));
-            if let Some(json) = json.next() {
+            let (name, done) = (c_name.as_ptr(), Some(installed as _));
+            if let Some(json) = json.map(glib::Bytes::from_owned) {
                 let json = json.to_glib_none().0;
                 ffi::webkit_user_content_filter_store_save(store, name, json, cancel, done, data);
             } else {
@@ -396,7 +430,7 @@ unsafe extern "C" fn installed(
     data: glib::ffi::gpointer,
 ) {
     let mut error = ptr::null_mut();
-    let (Target { installation, .. }, rules) = unsafe {
+    let (Target { installation, name, .. }, rules) = unsafe {
         let target = *Box::from_raw(data.cast::<Target>());
         let finish = if target.compiled {
             ffi::webkit_user_content_filter_store_load_finish
@@ -409,21 +443,28 @@ unsafe extern "C" fn installed(
         let error: glib::Error = unsafe { glib::translate::from_glib_full(error) };
         error.to_string()
     });
-    installation.borrow_mut().add(rules);
+    installation.borrow_mut().add(&name, rules);
 }
 
 /// Blocks ads from now on, if that is wanted on this page.
-pub fn apply_filter(tab: &WebView, hooks: &Hooks, blocker: &Blocker, page: &str) {
-    set_filter(&tab.webview(), hooks, blocker, page);
+pub fn apply_filter(_tab: &WebView, hooks: &Hooks, blocker: &Blocker, page: &str) {
+    set_filter(hooks.id, &hooks.content, blocker, page);
 }
 
-fn set_filter(webview: &webkit2gtk::WebView, hosts: &ScriptedHosts, blocker: &Blocker, page: &str) {
-    let Some(manager) = webview.user_content_manager() else { return };
+/// The next page may have failed or become a download, so that this one stays.
+pub fn restore_filter(tab: &WebView, hooks: &Hooks, blocker: &Blocker, page: &str) {
+    if !hooks.content.scripts.borrow().is_for(hooks.id, page) {
+        apply_filter(tab, hooks, blocker, page);
+    }
+}
+
+fn set_filter(id: TabId, content: &Content, blocker: &Blocker, page: &str) {
+    let Content { manager, scripts } = content;
     manager.remove_all_filters();
-    if let Some(Filter { rules, .. }) = &*blocker.filter.borrow()
+    if let Some(filter) = &*blocker.filter.borrow()
         && blocker.is_active_on(page)
     {
-        for RuleSet(rules) in rules {
+        for RuleSet(rules) in filter.rules_for(page) {
             unsafe {
                 ffi::webkit_user_content_manager_add_filter(manager.to_glib_none().0, rules.as_ptr());
             }
@@ -431,22 +472,16 @@ fn set_filter(webview: &webkit2gtk::WebView, hosts: &ScriptedHosts, blocker: &Bl
     }
     // The scripts that wry adds only serve its IPC, which pages must not have.
     manager.remove_all_scripts();
-    hosts.borrow_mut().clear();
-    add_script(webview, hosts, blocker, page, page);
+    let pages = scripts.borrow_mut().start(id, page);
+    for page in pages {
+        add_scripts(content, blocker, &page, &page);
+    }
 }
 
-fn add_script(
-    webview: &webkit2gtk::WebView,
-    hosts: &ScriptedHosts,
-    blocker: &Blocker,
-    page: &str,
-    url: &str,
-) {
-    if let Some(manager) = webview.user_content_manager()
-        && let Some(script) = script_for(blocker, hosts, page, url)
-    {
+fn add_scripts(content: &Content, blocker: &Blocker, page: &str, url: &str) {
+    for script in new_scripts(blocker, &content.scripts, page, url) {
         let (frames, time) = (UserContentInjectedFrames::AllFrames, UserScriptInjectionTime::Start);
-        manager.add_script(&UserScript::new(&script, frames, time, &[], &[]));
+        content.manager.add_script(&UserScript::new(&script.source, frames, time, &[], &[]));
     }
 }
 
@@ -528,7 +563,7 @@ pub fn is_loading(tab: &WebView) -> bool {
     tab.webview().is_loading()
 }
 
-pub fn reload_without_cache(tab: &WebView) -> wry::Result<()> {
+pub fn reload_without_cache(tab: &WebView, _hooks: &Hooks, _page: &str) -> wry::Result<()> {
     tab.webview().reload_bypass_cache();
     Ok(())
 }

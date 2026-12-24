@@ -13,8 +13,7 @@ use tao::{
     window::{Icon, Window, WindowBuilder},
 };
 use webview2_com::{
-    AcceleratorKeyPressedEventHandler, CallDevToolsProtocolMethodCompletedHandler,
-    ContainsFullScreenElementChangedEventHandler,
+    AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler,
     FocusChangedEventHandler, HistoryChangedEventHandler, Microsoft::Web::WebView2::Win32::*,
     NavigationCompletedEventHandler, NavigationStartingEventHandler, NewWindowRequestedEventHandler,
     ProcessFailedEventHandler, SourceChangedEventHandler, WindowCloseRequestedEventHandler,
@@ -51,10 +50,19 @@ pub enum Opener {}
 
 pub type Hooks = requests::TabBlocker;
 
-/// A request for a popup. The opening page is blocked until it is completed.
+/// A request for a popup. The opening page is blocked until this is dropped, without a popup unless `open`
+/// has given it a tab.
 pub struct PopupRequest {
     args: ICoreWebView2NewWindowRequestedEventArgs,
     deferral: ICoreWebView2Deferral,
+}
+
+impl Drop for PopupRequest {
+    fn drop(&mut self) {
+        if let Err(error) = unsafe { self.deferral.Complete() } {
+            eprintln!("ferrium: cannot complete a popup: {error}");
+        }
+    }
 }
 
 impl PopupRequest {
@@ -64,19 +72,10 @@ impl PopupRequest {
         unsafe { self.args.Uri(&mut url) }?;
         let webview = tab.webview();
         let target = webview.clone();
-        Ok(hooks.prepare(&webview, &take_pwstr(url), move || self.complete(Some(&target)))?)
-    }
-
-    pub fn fail(self) -> wry::Result<()> {
-        Ok(self.complete(None)?)
-    }
-
-    fn complete(self, tab: Option<&ICoreWebView2>) -> windows::core::Result<()> {
-        unsafe {
-            let result = tab.map_or(Ok(()), |tab| self.args.SetNewWindow(tab));
-            self.deferral.Complete()?;
-            result
-        }
+        Ok(hooks.prepare(&webview, &take_pwstr(url), move || {
+            let request = self;
+            unsafe { request.args.SetNewWindow(&target) }
+        })?)
     }
 }
 
@@ -251,7 +250,10 @@ pub fn attach_tab(
     blocker: &Rc<Blocker>,
 ) -> wry::Result<Hooks> {
     let webview = tab.webview();
-    let hooks = requests::attach(&webview, blocker)?;
+    let events = proxy.clone();
+    let hooks = requests::attach(&webview, blocker, move || {
+        let _ = events.send_event(UserEvent::Blocked(id));
+    })?;
     let sender = |event: fn(TabId) -> UserEvent| {
         let proxy = proxy.clone();
         move || {
@@ -365,12 +367,6 @@ pub fn attach_tab(
         )?;
     }
     Ok(hooks)
-}
-
-pub fn reload_without_cache(tab: &WebView) -> wry::Result<()> {
-    let ignore = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
-    let parameters = w!(r#"{"ignoreCache":true}"#);
-    Ok(unsafe { tab.webview().CallDevToolsProtocolMethod(w!("Page.reload"), parameters, &ignore) }?)
 }
 
 pub fn stop(tab: &WebView) -> wry::Result<()> {

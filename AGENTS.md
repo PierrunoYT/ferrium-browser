@@ -31,13 +31,12 @@ end the process yourself.
 |`src/session.rs`|Keeping the open tabs for the next start|
 |`src/bookmarks.rs`|Bookmarks|
 |`src/history.rs`|Visited pages, and suggestions for the address bar|
-|`src/blocker.rs`|Ad blocking: settings and the list of ads|
 |`src/profile.rs`|What the files in the browser profile share|
 |`src/start.rs`|Building the start page|
 | `src/shell.html` | Tab strip and toolbar |
 |`src/start.html`|Start page, loaded as a `data:` address|
 |`src/blocker.rs`, `src/directives.rs`|Ad blocker: settings and filter lists|
-|`src/engine.rs`, `src/page.js`, `src/watcher.js`|What the ad blocker runs inside pages|
+|`src/engine.rs`, `src/page.js`, `src/policy.js`, `src/watcher.js`, `src/picker.js`|What the ad blocker runs inside pages|
 |`assets/ublock/`|Scripts of uBlock Origin, converted for the `adblock` crate|
 | `build.rs` | Renders `assets/logo.svg` to the icon of each system |
 | `installer/` | Windows installer, macOS disk image and Debian package |
@@ -49,8 +48,8 @@ that websites cannot reach them. It is in front of the pages and becomes higher 
 ## Rules that are easy to break
 
 - **Never give page webviews an IPC handler.** Only the toolbar may send commands. Anything a website
-  can call could control the browser. The ad blocker asks pages instead, as `next_names` does, and treats
-  the answers as untrusted.
+  can call could control the browser. The ad blocker asks pages instead, as `next_names` and `update_picker`
+  do, and treats the answers as untrusted.
 - **Never create or drop a webview inside a WebView2 callback.** It can deadlock. Send a `UserEvent`
   and do the work in the event loop.
 - **Always complete the deferral of a new-window request**, also on errors. The opening page is blocked
@@ -64,7 +63,10 @@ that websites cannot reach them. It is in front of the pages and becomes higher 
 - **The scripts of the ad blocker must be in place before a page loads.** WebView2 adds them asynchronously,
   which is too late for the first page of a tab, so `TabBlocker::prepare` waits for them. Do not hold back
   page requests with a deferral of `WebResourceRequested` instead: the tab then hangs.
-- **WebKit accepts at most 150,000 rules at once**, fewer than the lists have. `RULE_SETS` splits them.
+- **WebKit accepts at most 150,000 rules at once**, fewer than the lists have. `convert` splits them, and
+  repeats the exceptions, which only work within a part.
+- **On macOS, a popup needs its own `WKUserContentController`.** It would otherwise share the rules and
+  scripts of the page that opens it. On Linux, it always shares them, so `Content` keeps track of the pages.
 - **On macOS, unhandled keys must skip tao's view.** `FocusObserver` in `macos.rs` arranges this. Without
   it, Home and End type control characters.
 - **On Linux, turn the sandbox on before the first page loads.** WebKitGTK leaves it off by default and
