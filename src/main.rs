@@ -1192,12 +1192,16 @@ impl App {
         let count = self.tabs.len();
         let page = self.tabs[self.active].webview();
         match command {
-            Command::Ready => {
-                self.render()?;
-                if self.shell_focused.get() {
-                    self.focus_address()?;
+            Command::Ready => match self.panel {
+                // Opened while the toolbar was loading, which may have missed its content.
+                Some(panel) => self.show_panel(panel)?,
+                None => {
+                    self.render()?;
+                    if self.shell_focused.get() {
+                        self.focus_address()?;
+                    }
                 }
-            }
+            },
             Command::NewTab => {
                 self.open_tab(Some(START))?;
                 self.focus_address()?;
