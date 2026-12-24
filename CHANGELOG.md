@@ -14,6 +14,10 @@ Notable changes to Ferrium are listed here. The format follows
   Google, Qwant and Startpage. It is in the new "Settings" next to the bookmarks and history, which Ctrl+,
   (⌘, on macOS) opens, too.
 
+### Fixed
+
+- The message that there are no bookmarks or visited pages is at the top of the window, not at the bottom.
+
 ## [0.2.0] - 2026-12-24
 
 ### Added
