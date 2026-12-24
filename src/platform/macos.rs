@@ -772,7 +772,7 @@ define_class!(
             action: &WKNavigationAction,
             decide: &Block<dyn Fn(WKNavigationActionPolicy)>,
         ) {
-            let NavigationDelegateIvars { inner, blocker, scripts, .. } = self.ivars();
+            let NavigationDelegateIvars { inner, id, blocker, scripts, .. } = self.ivars();
             // The page itself starts over with its own scripts, and a new window has none of these.
             let is_page = unsafe { action.targetFrame() }.map(|frame| unsafe { frame.isMainFrame() });
             let url = unsafe { action.request() }.URL().and_then(|url| url.absoluteString());
@@ -785,6 +785,12 @@ define_class!(
                 (Some(true), Some(url)) if self.replace_page(webview, action, &url) => {
                     decide.call((WKNavigationActionPolicy::Cancel,));
                     return;
+                }
+                // WebKit hides elements by the rules it has when it asks for the page, before it starts.
+                (Some(true), Some(url))
+                    if !unsafe { action.shouldPerformDownload() } && !scripts.borrow().is_for(*id, &url) =>
+                {
+                    set_filter(webview, *id, scripts, blocker, &url);
                 }
                 _ => {}
             }

@@ -403,6 +403,10 @@ pub fn attach_tab(
             // WebKitGTK does not tell whether this is for the page or for a frame. It gives the tab the
             // address beforehand if Ferrium asked for it.
             let verdict = judge_page(&frame_blocker, &url);
+            // WebKit hides elements by the rules it has when it asks for the page, before `Started`.
+            if page == url && verdict == Verdict::Show && !frame_content.scripts.borrow().is_for(id, &url) {
+                set_filter(id, &frame_content, &frame_blocker, &url);
+            }
             let is_get = request.http_method().is_none_or(|method| method == "GET");
             return match verdict {
                 Verdict::Block if page == url => {

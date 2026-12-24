@@ -339,6 +339,25 @@ def test_blocks_ads_and_counts_them():
         wait_for("the shield still shows a number", lambda: app.shield() == "Block ads on this site", 30)
 
 
+def test_hides_elements_from_the_first_page_on():
+    app.start_anew()
+    app.press("new tab")
+    wait_title("New tab")
+    app.go(url("a", "first"))
+    wait_title("first probe=true plain=none")
+    app.go(url("b", "trusted"))
+    wait_title("trusted probe=true plain=none")
+    app.click_shield()
+    wait_title("trusted probe=undefined plain=block")
+    # The page before has other rules.
+    app.go(url("a", "second"))
+    wait_title("second probe=true plain=none")
+    app.go(url("b", "third"))
+    wait_title("third probe=undefined plain=block")
+    app.press("back")
+    wait_title("second probe=true plain=none")
+
+
 def test_shows_a_notice_and_goes_past_it():
     app.go(url("a", "one"))
     wait_title("one")
@@ -478,8 +497,12 @@ def test_moves_tabs():
     wait_title("green")
     check_tabs("green", "blue", "red")
     app.stop()
+    requests.clear()
     app.start()
+    # Until the page loads, its title comes from the last time, and Ferrium may miss the keys.
+    wait_for("the page did not load again", lambda: seen("a", "/red"))
     wait_title("red")
+    time.sleep(0.5)
     check_tabs("green", "blue", "red")
 
 
