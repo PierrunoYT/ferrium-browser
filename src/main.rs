@@ -9,6 +9,7 @@ compile_error!("Ferrium supports Windows, macOS and Linux");
 
 mod address;
 mod platform;
+mod session;
 
 use std::{
     cell::{Cell, RefCell},
@@ -18,6 +19,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+use session::{SavedTab, Session, SessionFile};
 use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
@@ -39,6 +41,8 @@ const SHELL_PAGE: &str = include_str!("shell.html");
 /// Height of the tab strip and toolbar in logical pixels; must match `body` in `shell.html`.
 const SHELL_HEIGHT: f64 = 82.0;
 const ZOOM_STEP: f64 = 1.1;
+/// How many closed tabs can be reopened.
+const MAX_CLOSED_TABS: usize = 25;
 
 type TabId = u32;
 
@@ -56,6 +60,7 @@ enum Command {
     PreviousTab,
     CloseTab(TabId),
     CloseActiveTab,
+    ReopenTab,
     Navigate(String),
     Back,
     Forward,
@@ -104,9 +109,15 @@ enum UserEvent {
     Opened(Box<Tab>),
 }
 
+struct Page {
+    webview: WebView,
+    _hooks: platform::Hooks,
+}
+
 struct Tab {
     id: TabId,
-    webview: WebView,
+    /// `None` for a restored tab that was not selected yet. The active tab always has one.
+    page: Option<Page>,
     title: String,
     /// The address of the page. After a crash, the webview no longer knows it.
     url: String,
@@ -115,7 +126,12 @@ struct Tab {
     pending: Option<String>,
     loading: bool,
     zoom: f64,
-    _hooks: platform::Hooks,
+}
+
+/// A tab the user closed, and where it was.
+struct ClosedTab {
+    index: usize,
+    tab: SavedTab,
 }
 
 #[derive(Serialize)]
@@ -135,17 +151,41 @@ struct ShellTab<'a> {
 }
 
 impl Tab {
+    /// Only the active tab is certain to have a webview.
+    fn webview(&self) -> &WebView {
+        &self.page.as_ref().expect("selecting a tab creates its webview").webview
+    }
+
     /// Reads the address from the webview.
     fn update_url(&mut self) {
+        let Some(Page { webview, .. }) = &self.page else { return };
         // Fails after a crash, and in WKWebView until a page starts loading.
-        let Ok(url) = self.webview.url() else { return };
+        let Ok(url) = webview.url() else { return };
+        // WebView2 has no address for `data:` pages. Chromium lets no website open one.
+        #[cfg(windows)]
+        let url = if url.is_empty() { START_PAGE.clone() } else { url };
         // While loading, WebKit gives the address of the next page, with the previous one still on
         // screen. Only accept what that page could also show with `history.pushState`.
         #[cfg(not(windows))]
-        if platform::is_loading(&self.webview) && !address::same_origin(&url, &self.url) {
+        if platform::is_loading(webview) && !address::same_origin(&url, &self.url) {
             return;
         }
         self.url = url;
+    }
+
+    /// The address to show and to open again.
+    fn address(&self) -> &str {
+        self.pending.as_ref().unwrap_or(&self.url)
+    }
+
+    /// Returns `None` for pages that cannot be opened again, such as an empty popup.
+    fn save(&self) -> Option<SavedTab> {
+        let url = match self.address() {
+            url if url == *START_PAGE => "",
+            url if address::is_address(url) && !url.starts_with("about:") => url,
+            _ => return None,
+        };
+        Some(SavedTab { url: url.to_owned(), title: self.title.clone() })
     }
 }
 
@@ -168,9 +208,44 @@ impl TabFactory {
         url: Option<&str>,
         opener: Option<platform::Opener>,
     ) -> wry::Result<Tab> {
+        let id = self.new_id();
+        Ok(Tab {
+            id,
+            page: Some(self.build_page(id, url, opener)?),
+            title: String::new(),
+            url: String::new(),
+            pending: url.filter(|url| *url != *START_PAGE).map(Into::into),
+            loading: url.is_some(),
+            zoom: 1.0,
+        })
+    }
+
+    /// Makes a tab that loads its page when it is selected.
+    fn restore(&self, tab: &SavedTab) -> Tab {
+        let pending = address::resolve(&tab.url);
+        Tab {
+            id: self.new_id(),
+            page: None,
+            title: tab.title.clone(),
+            url: if pending.is_none() { START_PAGE.clone() } else { String::new() },
+            pending,
+            loading: false,
+            zoom: 1.0,
+        }
+    }
+
+    fn new_id(&self) -> TabId {
         let id = self.next_id.get();
         self.next_id.set(id + 1);
+        id
+    }
 
+    fn build_page(
+        self: &Rc<Self>,
+        id: TabId,
+        url: Option<&str>,
+        opener: Option<platform::Opener>,
+    ) -> wry::Result<Page> {
         let titles = self.proxy.clone();
         let mut context = self.context.borrow_mut();
         let mut builder = WebViewBuilder::new_with_web_context(&mut context)
@@ -187,7 +262,7 @@ impl TabFactory {
             builder = builder.with_new_window_req_handler(move |_, features| {
                 match factory.build(None, Some(features.opener)) {
                     Ok(tab) => {
-                        let response = platform::popup_response(&tab.webview);
+                        let response = platform::popup_response(tab.webview());
                         let _ = factory.proxy.send_event(UserEvent::Opened(Box::new(tab)));
                         response
                     }
@@ -206,16 +281,7 @@ impl TabFactory {
         }
         let webview = self.host.build_tab(&self.window, &self.shell, builder, opener)?;
         let hooks = platform::attach_tab(&webview, id, &self.proxy)?;
-        Ok(Tab {
-            id,
-            webview,
-            title: String::new(),
-            url: String::new(),
-            pending: url.filter(|url| *url != *START_PAGE).map(Into::into),
-            loading: url.is_some(),
-            zoom: 1.0,
-            _hooks: hooks,
-        })
+        Ok(Page { webview, _hooks: hooks })
     }
 }
 
@@ -258,6 +324,10 @@ fn finished_download(running: &mut Vec<(String, String)>, url: &str) -> String {
 
 struct App {
     tabs: Vec<Tab>,
+    /// The last one was closed last.
+    closed_tabs: Vec<ClosedTab>,
+    /// `None` if another running Ferrium keeps its tabs there, or if the profile cannot be written.
+    session: Option<SessionFile>,
     factory: Rc<TabFactory>,
     active: usize,
     /// Whether the user put the browser in fullscreen.
@@ -302,9 +372,18 @@ impl App {
                 }
             });
         let shell = host.build_shell(&window, shell)?;
+        let session = platform::profile_dir().and_then(|folder| {
+            SessionFile::open(&folder)
+                .unwrap_or_else(|error| {
+                    eprintln!("ferrium: cannot save the open tabs: {error}");
+                    None
+                })
+        });
 
         let mut app = Self {
             tabs: Vec::new(),
+            closed_tabs: Vec::new(),
+            session,
             factory: Rc::new(TabFactory {
                 shell,
                 host,
@@ -323,24 +402,51 @@ impl App {
         // Unlike `args`, this accepts file names that are not valid Unicode.
         let arguments = env::args_os().skip(1).map(|arg| arg.to_string_lossy().into_owned());
         #[cfg(windows)]
-        let session = session_file().and_then(|file| Some((std::fs::read_to_string(&file).ok()?, file)));
+        let reopen = reopen_file().and_then(|file| Some((std::fs::read_to_string(&file).ok()?, file)));
         #[cfg(windows)]
         let arguments = arguments
-            .chain(session.iter().flat_map(|(addresses, _)| addresses.lines().map(str::to_owned)));
+            .chain(reopen.iter().flat_map(|(addresses, _)| addresses.lines().map(str::to_owned)));
         let urls: Vec<String> =
             arguments.filter_map(|argument| address::resolve(&argument)).collect();
+        let mut active = 0;
+        if let Some(session) = &app.session {
+            let Session { tabs, active: last } = session.saved();
+            // An empty tab is of no use next to the addresses to open.
+            if urls.is_empty() || tabs.iter().any(|tab| !tab.url.is_empty()) {
+                app.tabs = tabs.iter().map(|tab| app.factory.restore(tab)).collect();
+                active = *last;
+            }
+        }
         for url in &urls {
             app.open_tab(Some(url))?;
         }
         #[cfg(windows)]
-        if let Some((_, file)) = session {
+        if let Some((_, file)) = reopen {
             let _ = std::fs::remove_file(file);
         }
         if urls.is_empty() {
-            app.open_tab(Some(&START_PAGE))?;
-            app.focus_address()?;
+            if app.tabs.is_empty() {
+                app.open_tab(Some(&START_PAGE))?;
+                app.focus_address()?;
+            } else {
+                app.select(active.min(app.tabs.len() - 1))?;
+                if app.tabs[app.active].url == *START_PAGE {
+                    app.focus_address()?;
+                }
+            }
         }
         Ok(app)
+    }
+
+    /// Keeps the open tabs for the next start.
+    fn save_session(&mut self, closing: bool) {
+        let Some(file) = &mut self.session else { return };
+        let before = &self.tabs[..self.active.min(self.tabs.len())];
+        let active = before.iter().filter_map(Tab::save).count();
+        let tabs = self.tabs.iter().filter_map(Tab::save).collect();
+        if let Err(error) = file.save(Session { tabs, active }, closing) {
+            eprintln!("ferrium: cannot save the open tabs: {error}");
+        }
     }
 
     /// Opens a tab and switches to it.
@@ -355,21 +461,36 @@ impl App {
     }
 
     fn select(&mut self, index: usize) -> wry::Result<()> {
-        if index >= self.tabs.len() {
-            return Ok(());
+        let Some(tab) = self.tabs.get_mut(index) else { return Ok(()) };
+        if tab.page.is_none() {
+            tab.page = Some(self.factory.build_page(tab.id, Some(tab.address()), None)?);
+            tab.loading = true;
         }
         self.active = index;
         self.show_shell()?;
         self.layout()?;
         // Show the new page before hiding the old one so the window never flashes empty.
-        self.tabs[index].webview.set_visible(true)?;
+        self.tabs[index].webview().set_visible(true)?;
         for (i, tab) in self.tabs.iter().enumerate() {
-            if i != index {
-                tab.webview.set_visible(false)?;
+            if let Some(Page { webview, .. }) = &tab.page
+                && i != index
+            {
+                webview.set_visible(false)?;
             }
         }
         self.focus_page()?;
         self.render()
+    }
+
+    /// Closes a tab for the user, who may want it back. Returns `false` once none are left.
+    fn close_for_user(&mut self, index: usize) -> wry::Result<bool> {
+        if let Some(tab) = self.tabs[index].save() {
+            if self.closed_tabs.len() == MAX_CLOSED_TABS {
+                self.closed_tabs.remove(0);
+            }
+            self.closed_tabs.push(ClosedTab { index, tab });
+        }
+        self.close(index)
     }
 
     /// Closes a tab. Returns `false` once none are left.
@@ -430,7 +551,7 @@ impl App {
                 if let Some(index) = self.position(id) {
                     let tab = &mut self.tabs[index];
                     tab.update_url();
-                    let reported = tab.webview.url().ok();
+                    let reported = tab.webview().url().ok();
                     tab.pending.take_if(|pending| Some(&*pending) != reported.as_ref());
                     self.render()?;
                 }
@@ -469,9 +590,10 @@ impl App {
             UserEvent::ShellCrashed => self.factory.shell.load_html(SHELL_PAGE)?,
             #[cfg(windows)]
             UserEvent::EngineCrashed => {
-                let addresses = self.tabs.iter().map(|tab| tab.pending.as_ref().unwrap_or(&tab.url));
+                let restored = self.session.is_some();
+                let tabs = self.tabs.iter().filter(|_| !restored).filter_map(Tab::save);
                 self.reopen =
-                    Some(addresses.filter(|url| address::is_address(url)).cloned().collect());
+                    Some(tabs.map(|tab| tab.url).filter(|url| !url.is_empty()).collect());
                 return Ok(false);
             }
             UserEvent::Downloaded(name) => {
@@ -485,7 +607,7 @@ impl App {
             #[cfg(windows)]
             UserEvent::NewWindow(request) => match self.factory.build(None, None) {
                 Ok(tab) => {
-                    let completed = request.complete(Some(&tab.webview));
+                    let completed = request.complete(Some(tab.webview()));
                     self.add(tab)?;
                     completed?;
                 }
@@ -502,7 +624,7 @@ impl App {
 
     fn run(&mut self, command: Command) -> wry::Result<bool> {
         let count = self.tabs.len();
-        let page = &self.tabs[self.active].webview;
+        let page = self.tabs[self.active].webview();
         match command {
             Command::Ready => {
                 self.render()?;
@@ -525,10 +647,20 @@ impl App {
             Command::PreviousTab => self.select((self.active + count - 1) % count)?,
             Command::CloseTab(id) => {
                 if let Some(index) = self.position(id) {
-                    return self.close(index);
+                    return self.close_for_user(index);
                 }
             }
-            Command::CloseActiveTab => return self.close(self.active),
+            Command::CloseActiveTab => return self.close_for_user(self.active),
+            Command::ReopenTab => {
+                if let Some(ClosedTab { index, tab }) = self.closed_tabs.pop() {
+                    let index = index.min(count);
+                    self.tabs.insert(index, self.factory.restore(&tab));
+                    if index <= self.active {
+                        self.active += 1;
+                    }
+                    self.select(index)?;
+                }
+            }
             Command::Navigate(input) => {
                 if let Some(url) = address::resolve(&input) {
                     page.load_url(&url)?;
@@ -561,12 +693,12 @@ impl App {
     fn zoom(&mut self, change: impl Fn(f64) -> f64) -> wry::Result<()> {
         let tab = &mut self.tabs[self.active];
         tab.zoom = change(tab.zoom).clamp(0.25, 5.0);
-        tab.webview.zoom(tab.zoom)
+        tab.webview().zoom(tab.zoom)
     }
 
     fn focus_page(&self) -> wry::Result<()> {
         self.shell_focused.set(false);
-        self.focus_webview(&self.tabs[self.active].webview)
+        self.focus_webview(self.tabs[self.active].webview())
     }
 
     fn focus_address(&self) -> wry::Result<()> {
@@ -606,7 +738,7 @@ impl App {
         if window.is_minimized() {
             return Ok(());
         }
-        platform::layout(window, shell, &self.tabs[self.active].webview, self.shell_visible())
+        platform::layout(window, shell, self.tabs[self.active].webview(), self.shell_visible())
     }
 
     fn apply_fullscreen(&self) -> wry::Result<()> {
@@ -632,11 +764,9 @@ impl App {
                 .collect(),
             active: tab.id,
             // The start page leaves the address bar empty.
-            url: Some(tab.pending.as_ref().unwrap_or(&tab.url))
-                .filter(|url| **url != *START_PAGE)
-                .map_or("", String::as_str),
-            can_go_back: tab.webview.can_go_back()?,
-            can_go_forward: tab.webview.can_go_forward()?,
+            url: Some(tab.address()).filter(|url| *url != *START_PAGE).unwrap_or_default(),
+            can_go_back: tab.webview().can_go_back()?,
+            can_go_forward: tab.webview().can_go_forward()?,
         };
         let state = serde_json::to_string(&state).expect("shell state is serializable");
         self.factory.shell.evaluate_script(&format!("window.render?.({state})"))
@@ -654,7 +784,7 @@ impl App {
             WindowEvent::Focused(true) => self.focus_page(),
             #[cfg(windows)]
             WindowEvent::Moved(_) => {
-                platform::window_moved([&self.factory.shell, &self.tabs[self.active].webview])
+                platform::window_moved([&self.factory.shell, self.tabs[self.active].webview()])
             }
             _ => Ok(()),
         }
@@ -666,22 +796,24 @@ impl App {
             if !self.run(command)? {
                 return Ok(false);
             }
+            self.save_session(false);
         }
         Ok(true)
     }
 }
 
-/// The addresses to reopen after a crash, one per line. They can be too long for a command line, and in a
-/// file they are not lost if Ferrium fails to start again.
+/// The addresses to reopen after a crash if they are not in the session file, one per line. They can be too
+/// long for a command line, and in a file they are not lost if Ferrium fails to start again.
 #[cfg(windows)]
-fn session_file() -> Option<std::path::PathBuf> {
+fn reopen_file() -> Option<std::path::PathBuf> {
     Some(platform::data_dir()?.join("reopen.txt"))
 }
 
 /// Asks before it starts Ferrium again, so that repeated crashes cannot go on forever.
 #[cfg(windows)]
 fn restart(addresses: &[String]) {
-    let saved = session_file().map_or(Ok(()), |file| std::fs::write(file, addresses.join("\n")));
+    let file = reopen_file().filter(|_| !addresses.is_empty());
+    let saved = file.map_or(Ok(()), |file| std::fs::write(file, addresses.join("\n")));
     platform::show_error(
         "Microsoft Edge WebView2, which displays the pages, stopped working.\n\n\
          Ferrium will start again and reopen your tabs.",
@@ -715,7 +847,11 @@ fn main() {
             // On macOS, quitting from the menu ends the loop without closing the window.
             Event::LoopDestroyed => Ok(false),
             Event::WindowEvent { event, .. } => browser.window_event(event).map(|()| true),
-            Event::UserEvent(event) => browser.handle(event),
+            Event::UserEvent(event) => {
+                let result = browser.handle(event);
+                browser.save_session(false);
+                result
+            }
             #[cfg(target_os = "macos")]
             Event::MainEventsCleared => browser.run_menu_commands(),
             _ => Ok(true),
@@ -723,6 +859,7 @@ fn main() {
         match keep_running {
             Ok(true) => {}
             Ok(false) => {
+                browser.save_session(true);
                 // The event loop exits the process without dropping its state, and the engines need
                 // a clean shutdown to save cookies.
                 #[cfg(windows)]

@@ -6,6 +6,7 @@
 
 use std::{
     cell::{Cell, OnceCell, RefCell},
+    env,
     error::Error,
     ffi::c_void,
     path::PathBuf,
@@ -28,7 +29,7 @@ use objc2_app_kit::{
     NSWindow, NSWorkspace,
 };
 use objc2_foundation::{
-    NSDictionary, NSError, NSKeyValueObservingOptions, NSObjectNSKeyValueObserverRegistration,
+    NSBundle, NSDictionary, NSError, NSKeyValueObservingOptions, NSObjectNSKeyValueObserverRegistration,
     NSPoint, NSRect, NSSize, NSString, NSURL, NSURLErrorCancelled, NSURLErrorDomain,
     NSURLErrorFailingURLErrorKey, NSURLRequest, ns_string,
 };
@@ -66,6 +67,13 @@ pub fn show_error(message: &str) {
 /// WebKit chooses the folder itself.
 pub fn data_dir() -> Option<PathBuf> {
     None
+}
+
+/// Like WebKit, keeps the installed app apart from `cargo run`, which has no bundle.
+pub fn profile_dir() -> Option<PathBuf> {
+    let bundle = NSBundle::mainBundle().bundleIdentifier();
+    let name = bundle.map_or_else(|| "ferrium".to_owned(), |identifier| identifier.to_string());
+    Some(env::home_dir()?.join("Library/Application Support").join(name))
 }
 
 /// wry picks the Downloads folder.
@@ -175,6 +183,12 @@ fn menu(commands: &mut Vec<(MenuId, Command)>) -> muda::Result<Menu> {
         &[
             &item("New Tab", cmd, Code::KeyT, Command::NewTab),
             &item("Open Location…", cmd, Code::KeyL, Command::FocusAddress),
+            &item(
+                "Reopen Closed Tab",
+                cmd | Modifiers::SHIFT,
+                Code::KeyT,
+                Command::ReopenTab,
+            ),
             &separator(),
             &item("Close Tab", cmd, Code::KeyW, Command::CloseActiveTab),
             &separator(),

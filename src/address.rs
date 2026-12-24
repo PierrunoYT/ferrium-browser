@@ -43,7 +43,6 @@ fn escape_strictly(url: &Url) -> String {
 }
 
 /// Whether `resolve` opens this address rather than searching for it.
-#[cfg(windows)]
 pub fn is_address(input: &str) -> bool {
     explicit_url(input).is_some()
 }

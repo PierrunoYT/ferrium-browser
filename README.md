@@ -34,7 +34,8 @@ Ferrium is one of the open-source desktop apps from [Pierruno](https://pierruno.
 
 ## Features
 
-- **Tabs.** Open, close and switch tabs with the mouse or the keyboard.
+- **Tabs.** Open, close and switch tabs with the mouse or the keyboard. Ferrium reopens your tabs when it
+  starts, and brings back a tab you closed.
 - **One box for addresses and searches.** Type an address to open it, or anything else to search
   DuckDuckGo. Local servers such as `localhost:3000` and files such as `C:\page.html` or
   `/home/me/page.html` work too.
@@ -47,8 +48,8 @@ Ferrium is one of the open-source desktop apps from [Pierruno](https://pierruno.
 - **Light or dark.** The toolbar follows the system setting.
 - **Small.** The download is under 3 MB, because Ferrium uses the web engine of the system.
 
-Bookmarks, a history page, restoring tabs after a restart and ad blocking are not included yet. Finding
-text in a page works only on Windows so far, and websites cannot get your location on macOS.
+Bookmarks, a history page and ad blocking are not included yet. Finding text in a page works only on
+Windows so far, and websites cannot get your location on macOS.
 
 ## Requirements
 
@@ -123,6 +124,7 @@ later ones.
 | --- | --- | --- |
 | Ctrl+T | ⌘T | New tab |
 | Ctrl+W, Ctrl+F4 | ⌘W | Close tab |
+| Ctrl+Shift+T | ⇧⌘T | Reopen closed tab |
 | Ctrl+Tab, Ctrl+Page Down | ⌃Tab | Next tab |
 | Ctrl+Shift+Tab, Ctrl+Page Up | ⌃⇧Tab | Previous tab |
 | Ctrl+1 to Ctrl+8 | ⌘1 to ⌘8 | Go to that tab |
@@ -136,13 +138,13 @@ later ones.
 
 ## Your data
 
-Cookies, cache and other browsing data are stored in these places. Uninstalling Ferrium keeps them. To
-erase them, close Ferrium and delete them.
+Cookies, cache, the addresses of your open tabs and other browsing data are stored in these places.
+Uninstalling Ferrium keeps them. To erase them, close Ferrium and delete them.
 
 | System | Location |
 | --- | --- |
 | Windows | `%LOCALAPPDATA%\Ferrium` |
-| macOS | `WebKit/dev.pierruno.ferrium`, `Caches/dev.pierruno.ferrium` and `HTTPStorages/dev.pierruno.ferrium.binarycookies` in `~/Library` |
+| macOS | `Application Support/dev.pierruno.ferrium`, `WebKit/dev.pierruno.ferrium`, `Caches/dev.pierruno.ferrium` and `HTTPStorages/dev.pierruno.ferrium.binarycookies` in `~/Library` |
 | Linux | `$XDG_DATA_HOME/ferrium`, or `~/.local/share/ferrium` if `XDG_DATA_HOME` is not set |
 
 Searches use DuckDuckGo. The start page contacts nobody until you search. On Windows, SmartScreen, a Microsoft service, checks
@@ -162,6 +164,7 @@ cargo test
 | `src/main.rs` | Window, tabs and commands |
 | `src/platform/` | What differs between Windows, macOS and Linux |
 | `src/address.rs` | Deciding between an address and a search |
+| `src/session.rs` | Keeping the open tabs for the next start |
 | `src/shell.html` | Tab strip and toolbar |
 | `src/start.html` | Start page |
 | `build.rs` | Turning `assets/logo.svg` into the app icon |

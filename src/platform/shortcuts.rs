@@ -32,6 +32,7 @@ pub fn shortcut(key: Key, modifiers: Modifiers) -> Option<Command> {
     // Ctrl and Alt together is AltGr, which types characters.
     Some(match (ctrl, shift, alt, key) {
         (true, false, false, Char('t')) => Command::NewTab,
+        (true, true, false, Char('t')) => Command::ReopenTab,
         (true, false, false, Char('w') | Function(4)) => Command::CloseActiveTab,
         (true, false, false, Char('l')) | (false, false, true, Char('d')) => Command::FocusAddress,
         (false, false, false, Function(6)) => Command::FocusAddress,

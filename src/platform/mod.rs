@@ -24,6 +24,10 @@ pub use windows::*;
 #[cfg(not(target_os = "linux"))]
 pub use bounds::layout;
 
+/// Where Ferrium keeps its own files, such as the open tabs.
+#[cfg(not(target_os = "macos"))]
+pub use data_dir as profile_dir;
+
 /// Places the webviews by coordinates. On Linux, GTK containers do this.
 #[cfg(not(target_os = "linux"))]
 mod bounds {

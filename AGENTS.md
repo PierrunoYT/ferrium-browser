@@ -27,7 +27,8 @@ end the process yourself.
 |---|---|
 | `src/main.rs` | Window, tabs, `Command` and `UserEvent` handling |
 | `src/platform/` | One module per system for what `wry` does not cover: shortcuts, popups, fullscreen |
-| `src/address.rs` | Deciding between an address and a search |
+|`src/address.rs`|Deciding between an address and a search|
+|`src/session.rs`|Keeping the open tabs for the next start|
 | `src/shell.html` | Tab strip and toolbar |
 | `src/start.html` | Start page, loaded as a `data:` address |
 | `build.rs` | Renders `assets/logo.svg` to the icon of each system |
