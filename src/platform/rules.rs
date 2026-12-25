@@ -105,7 +105,8 @@ pub struct PreparedList {
     engine: Engine,
     /// Changes with the lists and with Ferrium, whose next version may convert them differently.
     version: String,
-    rules: Vec<NamedRules>,
+    /// Missing if there are too many exceptions for WebKit.
+    rules: Option<Vec<NamedRules>>,
 }
 
 /// Rules for WebKit to load or compile.
@@ -124,19 +125,19 @@ pub fn prepare_list(lists: Vec<ListText>) -> PreparedList {
     let compiled = version_file().and_then(|file| fs::read_to_string(file).ok()).unwrap_or_default();
     let mut compiled = compiled.lines();
     let rules = if compiled.next() == Some(&version) {
-        compiled.map(|name| NamedRules { name: name.to_owned(), json: None }).collect()
+        Some(compiled.map(|name| NamedRules { name: name.to_owned(), json: None }).collect())
     } else {
         // Another running Ferrium may compile other rules into the same store.
-        let mut rules = convert(&lists, RuleTypes::NetworkOnly, &format!("blocking-{version}"), MAX_RULES);
-        rules.extend(convert(&lists, RuleTypes::CosmeticOnly, &format!("{HIDING}-{version}"), MAX_RULES));
-        rules
+        let blocking = convert(&lists, RuleTypes::NetworkOnly, &format!("blocking-{version}"), MAX_RULES);
+        let hiding = convert(&lists, RuleTypes::CosmeticOnly, &format!("{HIDING}-{version}"), MAX_RULES);
+        blocking.zip(hiding).map(|(blocking, hiding)| blocking.into_iter().chain(hiding).collect())
     };
     PreparedList { engine: engine::build(&lists), version, rules }
 }
 
 /// Splits the rules into as many parts as WebKit needs. Exceptions only work within a part, so each has all
-/// of them.
-fn convert(lists: &[ListText], types: RuleTypes, name: &str, max: usize) -> Vec<NamedRules> {
+/// of them. Returns `None` if they leave no room for other rules.
+fn convert(lists: &[ListText], types: RuleTypes, name: &str, max: usize) -> Option<Vec<NamedRules>> {
     let to_rules = |lists: &[ListText]| {
         let rules = parse_lists(lists, types, true).into_content_blocking();
         rules.expect("the lists are in debug mode").0
@@ -157,7 +158,10 @@ fn convert(lists: &[ListText], types: RuleTypes, name: &str, max: usize) -> Vec<
             "action": { "type": "ignore-previous-rules" },
         })
     });
-    let part = max.saturating_sub(exceptions.len() + 1).max(1);
+    if rules.is_empty() {
+        return Some(Vec::new());
+    }
+    let part = max.checked_sub(exceptions.len() + 1).filter(|part| *part > 0)?;
     let to_json = |(index, rules): (usize, &[CbRule])| {
         let rules: Vec<&CbRule> = rules.iter().chain(&exceptions).collect();
         let mut json = serde_json::to_string(&rules).expect("rules are serializable");
@@ -167,7 +171,7 @@ fn convert(lists: &[ListText], types: RuleTypes, name: &str, max: usize) -> Vec<
         }
         NamedRules { name: format!("{name}-{index}"), json: Some(json) }
     };
-    rules.chunks(part).enumerate().map(to_json).collect()
+    Some(rules.chunks(part).enumerate().map(to_json).collect())
 }
 
 fn select(lists: &[ListText], keep: impl Fn(&str) -> bool) -> Vec<ListText> {
@@ -271,7 +275,12 @@ impl Installation {
         let previous = blocker.filter.borrow_mut().take().map_or(Vec::new(), |filter| filter.rules);
         *blocker.filter.borrow_mut() = Some(Filter { rules: previous, engine });
         blocker.installing.set(true);
-        let compiled = rules.iter().all(|rules| rules.json.is_none());
+        let failed = rules.is_none();
+        if failed {
+            eprintln!("ferrium: the filter lists have too many exceptions for WebKit");
+        }
+        let rules = rules.unwrap_or_default();
+        let compiled = !failed && rules.iter().all(|rules| rules.json.is_none());
         let mut installation = Self {
             blocker: blocker.clone(),
             proxy: proxy.clone(),
@@ -280,7 +289,7 @@ impl Installation {
             compiled,
             rules: Vec::new(),
             missing: rules.len(),
-            failed: false,
+            failed,
         };
         if rules.is_empty() {
             installation.finish();
@@ -313,7 +322,7 @@ impl Installation {
             }
         } else if self.compiled {
             // The compiled rules are gone or damaged, so make new ones.
-            save_compiled("", &[]);
+            forget_compiled(&self.version);
             self.blocker.reload_list();
         }
         let failed = self.failed && !self.compiled;
@@ -336,6 +345,18 @@ fn save_compiled(version: &str, names: &[String]) -> Vec<String> {
         eprintln!("ferrium: cannot save the version of the filter lists: {error}");
         Vec::new()
     })
+}
+
+/// Has these lists compiled again, unless another running Ferrium has replaced them already.
+fn forget_compiled(version: &str) {
+    let Some(file) = version_file() else { return };
+    let forgotten = lock(&file).and_then(|_lock| {
+        let is_current = fs::read_to_string(&file)?.lines().next() == Some(version);
+        if is_current { replace_file(&file, b"") } else { Ok(()) }
+    });
+    if let Err(error) = forgotten {
+        eprintln!("ferrium: cannot forget the compiled filter lists: {error}");
+    }
 }
 
 fn version_file() -> Option<PathBuf> {
@@ -404,20 +425,21 @@ mod tests {
     #[test]
     fn converts_blocking_and_hiding_apart() {
         let lists = [("||ads.test^$third-party\n@@||ads.test/fine.js\n##.ad\nnews.test#@#.ad".to_owned(), false)];
-        let blocking = convert(&lists, RuleTypes::NetworkOnly, "blocking", MAX_RULES);
+        let blocking = convert(&lists, RuleTypes::NetworkOnly, "blocking", MAX_RULES).unwrap();
         let blocking = kinds(&blocking[0]);
         assert!(blocking.iter().any(|kind| kind == "block"), "{blocking:?}");
         assert!(blocking.iter().any(|kind| kind == "ignore-previous-rules"), "{blocking:?}");
-        let hiding = convert(&lists, RuleTypes::CosmeticOnly, HIDING, MAX_RULES);
+        let hiding = convert(&lists, RuleTypes::CosmeticOnly, HIDING, MAX_RULES).unwrap();
         assert!(kinds(&hiding[0]).iter().all(|kind| kind != "block"));
-        assert!(convert(&lists[..0], RuleTypes::NetworkOnly, "blocking", MAX_RULES).is_empty());
+        assert!(convert(&lists[..0], RuleTypes::NetworkOnly, "blocking", MAX_RULES).unwrap().is_empty());
     }
 
     #[test]
     fn exceptions_hide_nothing_on_other_sites() {
         let rules = "##.ad\nnews.test#@#.ad\nnews.test#@#.banner\nshop.test##.shop\nshop.test#@#.shop\n\
                      a.test##.part\nx.a.test#@#.part\nb.test##.part\n~c.test##.keep";
-        let hiding = convert(&[(rules.to_owned(), false)], RuleTypes::CosmeticOnly, HIDING, MAX_RULES);
+        let lists = [(rules.to_owned(), false)];
+        let hiding = convert(&lists, RuleTypes::CosmeticOnly, HIDING, MAX_RULES).unwrap();
         let rules: Vec<serde_json::Value> = serde_json::from_str(hiding[0].json.as_ref().unwrap()).unwrap();
         let mut rules: Vec<String> = rules
             .iter()
@@ -441,7 +463,8 @@ mod tests {
     #[test]
     fn leaves_rules_for_a_method_to_ferrium() {
         let rules = "||a.test^$xhr,method=post\n@@||b.test^$xhr,method=get\n||c.test^$xhr";
-        let blocking = convert(&[(rules.to_owned(), false)], RuleTypes::NetworkOnly, "blocking", MAX_RULES);
+        let lists = [(rules.to_owned(), false)];
+        let blocking = convert(&lists, RuleTypes::NetworkOnly, "blocking", MAX_RULES).unwrap();
         let kinds = kinds(&blocking[0]);
         assert_eq!(kinds.iter().filter(|kind| *kind == "block").count(), 1, "{kinds:?}");
         assert!(!blocking[0].json.as_ref().unwrap().contains("a\\\\.test"));
@@ -454,7 +477,7 @@ mod tests {
                      @@||i.test^$generichide\n@@||i.test^$generichide,badfilter";
         let lists = [(rules.to_owned(), false)];
         assert_eq!(generic_hiding_exceptions(&lists), ["*a.test", "*b.test"]);
-        let hiding = convert(&lists, RuleTypes::CosmeticOnly, HIDING, MAX_RULES);
+        let hiding = convert(&lists, RuleTypes::CosmeticOnly, HIDING, MAX_RULES).unwrap();
         assert_eq!(kinds(&hiding[0]), ["css-display-none", "ignore-previous-rules"]);
         assert!(hiding[0].json.as_ref().unwrap().contains(r#""if-domain":["*a.test","*b.test"]"#));
     }
@@ -500,8 +523,9 @@ mod tests {
     fn repeats_exceptions_in_every_part() {
         let rules: String = (0..20).map(|index| format!("||ads{index}.test^$script,third-party\n")).collect();
         let lists = [(format!("{rules}@@||ads1.test/fine.js$script\n"), false)];
-        let parts = convert(&lists, RuleTypes::NetworkOnly, "blocking", 10);
+        let parts = convert(&lists, RuleTypes::NetworkOnly, "blocking", 10).unwrap();
         assert!(parts.len() > 2);
+        assert!(convert(&lists, RuleTypes::NetworkOnly, "blocking", 1).is_none(), "nothing fits");
         for part in &parts {
             let kinds = kinds(part);
             assert!(kinds.len() <= 10 && kinds.last().unwrap() == "ignore-previous-rules", "{kinds:?}");
