@@ -116,7 +116,8 @@ fn guessed_url(input: &str) -> Option<Url> {
     Some(url)
 }
 
-fn search(query: &str, engine: SearchEngine) -> Url {
+fn search(input: &str, engine: SearchEngine) -> Url {
+    let (engine, query) = SearchEngine::named_in(input).unwrap_or((engine, input));
     let (address, parameter) = engine.address();
     Url::parse_with_params(address, [(parameter, query)]).expect("search URL is valid")
 }
@@ -138,6 +139,17 @@ mod tests {
             assert_eq!(resolve("a & b", engine), Some(expected));
             assert_eq!(resolve("example.com", engine).unwrap(), "https://example.com/");
         }
+    }
+
+    #[test]
+    fn searches_once_with_a_named_engine() {
+        check("@bing a & b", "https://www.bing.com/search?q=a+%26+b");
+        check(" @Brave  example.com ", "https://search.brave.com/search?q=example.com");
+        check("@startpage @bing x", "https://www.startpage.com/do/search?query=%40bing+x");
+        // Without a text or a known name, this is what the user looks for.
+        check("@bing", "https://duckduckgo.com/?q=%40bing");
+        check("@rustlang news", "https://duckduckgo.com/?q=%40rustlang+news");
+        check("mail @bing", "https://duckduckgo.com/?q=mail+%40bing");
     }
 
     #[test]

@@ -39,7 +39,8 @@ Ferrium is one of the open-source desktop apps from [Pierruno](https://pierruno.
   A speaker marks the tabs that play sound, and mutes them when you click it.
 - **One box for addresses and searches.** Type an address to open it, or anything else to search the web
   with DuckDuckGo, or with Bing, Brave Search, Ecosia, Google, Qwant or Startpage if you choose one in the
-  settings. Local servers such as `localhost:3000` and files such as `C:\page.html` or
+  settings. `@bing ferrets` searches with Bing just once, and the other names work the same way.
+  Local servers such as `localhost:3000` and files such as `C:\page.html` or
   `/home/me/page.html` work too.
 - **Bookmarks.** The star in the address bar keeps a page. Your bookmarks are in a list that you can search,
   and those of websites are on the start page too.

@@ -4,6 +4,13 @@ Notable changes to Ferrium are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- The address bar can use another search engine for a single search: type its name first, such as
+  `@bing ferrets`.
+
 ## [0.4.0] - 2026-12-25
 
 ### Added

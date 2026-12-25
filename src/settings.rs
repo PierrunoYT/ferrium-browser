@@ -49,6 +49,15 @@ impl SearchEngine {
         }
     }
 
+    /// Finds the engine that the first word names, such as `@bing`, and the text to search with it.
+    pub fn named_in(input: &str) -> Option<(Self, &str)> {
+        let (name, query) = input.strip_prefix('@')?.split_once(char::is_whitespace)?;
+        let is_named = |engine: &Self| {
+            engine.name().split(' ').next().is_some_and(|word| word.eq_ignore_ascii_case(name))
+        };
+        Some((Self::ALL.into_iter().find(is_named)?, query.trim_start()))
+    }
+
     /// The address of its results, and the name of the parameter for the text to search.
     pub fn address(self) -> (&'static str, &'static str) {
         match self {
