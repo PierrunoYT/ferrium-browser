@@ -427,12 +427,17 @@ pub fn reload_without_cache(tab: &WebView, _hooks: &Hooks, _page: &str) -> wry::
 
 pub fn set_muted(tab: &WebView, muted: bool) -> wry::Result<()> {
     let webview = tab.webview();
-    // WebKit has no public method for this either.
-    if !webview.respondsToSelector(sel!(_setPageMuted:)) {
+    // WebKit has no public methods for this either.
+    if !webview.respondsToSelector(sel!(_setPageMuted:))
+        || !webview.respondsToSelector(sel!(_mediaMutedState))
+    {
         return Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into());
     }
-    // The first bit stands for sound. The others are for the camera and microphone.
-    let state = isize::from(muted);
+    // The first bit stands for sound. The others are for the camera, microphone and screen, which must stay as
+    // they are: WebKit replaces all of them.
+    const SOUND: usize = 1;
+    let state: usize = unsafe { msg_send![&*webview, _mediaMutedState] };
+    let state = if muted { state | SOUND } else { state & !SOUND };
     let _: () = unsafe { msg_send![&*webview, _setPageMuted: state] };
     Ok(())
 }
