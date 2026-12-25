@@ -19,7 +19,7 @@ use std::{
 use tao::{
     dpi::LogicalSize,
     event_loop::{EventLoop, EventLoopProxy},
-    platform::windows::{IconExtWindows, WindowBuilderExtWindows},
+    platform::windows::{IconExtWindows, WindowBuilderExtWindows, WindowExtWindows},
     window::{Icon, Window, WindowBuilder},
 };
 use webview2_com::{
@@ -31,7 +31,7 @@ use webview2_com::{
     take_pwstr,
 };
 use windows::{
-    Win32::Foundation::{E_INVALIDARG, HANDLE, HWND, WAIT_OBJECT_0},
+    Win32::Foundation::{E_INVALIDARG, HANDLE, HWND, POINT, WAIT_OBJECT_0},
     Win32::Storage::FileSystem::{
         FILE_NOTIFY_CHANGE_FILE_NAME, FindFirstChangeNotificationW, FindNextChangeNotification,
     },
@@ -40,9 +40,10 @@ use windows::{
         Input::KeyboardAndMouse::*,
         Shell::{FOLDERID_Downloads, KF_FLAG_DEFAULT, SHGetKnownFolderPath, ShellExecuteW},
         WindowsAndMessaging::{
-            ASFW_ANY, AllowSetForegroundWindow, DestroyWindow, GW_CHILD, GetTopWindow, GetWindow,
-            MB_ICONERROR, MB_OK, MessageBoxW, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-            SetWindowPos,
+            ASFW_ANY, AllowSetForegroundWindow, AppendMenuW, CreatePopupMenu, DestroyMenu, DestroyWindow,
+            GW_CHILD, GetCursorPos, GetTopWindow, GetWindow, MB_ICONERROR, MB_OK, MF_GRAYED, MF_SEPARATOR,
+            MF_STRING, MessageBoxW, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+            TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
         },
     },
     core::{BOOL, HSTRING, Interface, PWSTR, w},
@@ -57,7 +58,7 @@ use super::{
     requests,
     shortcuts::{Key, Modifiers, shortcut},
 };
-use crate::{TabId, UserEvent, blocker::Blocker};
+use crate::{MenuEntry, TabId, UserEvent, blocker::Blocker};
 
 pub const START_HINT: &str =
     "It needs the Microsoft Edge WebView2 Runtime, which is included in Windows 11.";
@@ -367,6 +368,19 @@ impl Host {
         Ok(tab)
     }
 
+    /// Shows a menu at the mouse. `None` stands for a line between entries.
+    pub fn show_menu(&self, window: &Window, entries: Vec<Option<MenuEntry>>) {
+        match unsafe { choose(HWND(window.hwnd() as _), &entries) } {
+            Ok(Some(index)) => {
+                if let Some(entry) = entries.into_iter().nth(index).flatten() {
+                    let _ = self.proxy.send_event(UserEvent::Command(entry.command));
+                }
+            }
+            Ok(None) => {}
+            Err(error) => eprintln!("ferrium: cannot show the menu: {error}"),
+        }
+    }
+
     /// Handles shortcuts whichever webview has the keyboard, and records whether it is the shell.
     fn attach_input(
         &self,
@@ -413,6 +427,33 @@ impl Host {
                 &mut token,
             )
         }
+    }
+}
+
+/// Shows a menu and waits. Returns the index of what the user has chosen.
+unsafe fn choose(window: HWND, entries: &[Option<MenuEntry>]) -> windows::core::Result<Option<usize>> {
+    unsafe {
+        let menu = CreatePopupMenu()?;
+        let choose = || {
+            // Zero means that the user has chosen nothing.
+            for (id, entry) in (1..).zip(entries) {
+                match entry {
+                    Some(MenuEntry { text, enabled, .. }) => {
+                        let state = if *enabled { MF_STRING } else { MF_STRING | MF_GRAYED };
+                        AppendMenuW(menu, state, id, &HSTRING::from(*text))?;
+                    }
+                    None => AppendMenuW(menu, MF_SEPARATOR, 0, None)?,
+                }
+            }
+            let mut mouse = POINT::default();
+            GetCursorPos(&mut mouse)?;
+            let flags = TPM_RETURNCMD | TPM_RIGHTBUTTON;
+            let chosen = TrackPopupMenu(menu, flags, mouse.x, mouse.y, None, window, None);
+            Ok(usize::try_from(chosen.0).ok().and_then(|id| id.checked_sub(1)))
+        };
+        let chosen = choose();
+        DestroyMenu(menu)?;
+        chosen
     }
 }
 

@@ -37,7 +37,8 @@ Ferrium is one of the open-source desktop apps from [Pierruno](https://pierruno.
 - **Tabs.** Open, close, move and switch tabs with the mouse or the keyboard, or duplicate one. Ferrium
   reopens your tabs when it starts, unless you turn that off in the settings, and brings back a tab you
   closed. The address bar finds open tabs and switches to them.
-  A speaker marks the tabs that play sound, and mutes them when you click it.
+  A speaker marks the tabs that play sound, and mutes them when you click it. Right-click a tab for more, such as
+  closing all others.
 - **One box for addresses and searches.** Type an address to open it, or anything else to search the web
   with DuckDuckGo, or with Bing, Brave Search, Ecosia, Google, Qwant or Startpage if you choose one in the
   settings. `@bing ferrets` searches with Bing just once, and the other names work the same way.

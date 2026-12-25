@@ -51,7 +51,9 @@ use super::{
     },
     shortcuts::{Key, Modifiers, shortcut},
 };
-use crate::{FindQuery, SHELL_HEIGHT, TabId, UserEvent, blocker::Blocker, engine, profile::free_name};
+use crate::{
+    FindQuery, MenuEntry, SHELL_HEIGHT, TabId, UserEvent, blocker::Blocker, engine, profile::free_name,
+};
 
 pub const START_HINT: &str = "It needs WebKitGTK 4.1 and user namespaces. See the README.";
 const ICON: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/icon.rgba"));
@@ -261,6 +263,8 @@ pub struct Host {
     shell: gtk::Box,
     pages: gtk::Box,
     proxy: EventLoopProxy<UserEvent>,
+    /// The last menu, which must live as long as it is open.
+    menu: RefCell<Option<gtk::Menu>>,
 }
 
 impl Host {
@@ -283,7 +287,7 @@ impl Host {
         content.pack_start(&overlay, true, true, 0);
         overlay.show_all();
 
-        let host = Self { shell, pages, proxy: proxy.clone() };
+        let host = Self { shell, pages, proxy: proxy.clone(), menu: RefCell::default() };
         // The window sees keys before the webview that has the keyboard.
         let proxy = proxy.clone();
         window.gtk_window().connect_key_press_event(move |_, event| {
@@ -311,6 +315,34 @@ impl Host {
             let _ = proxy.send_event(UserEvent::ShellCrashed);
         });
         Ok(shell)
+    }
+
+    /// Shows a menu at the mouse. `None` stands for a line between entries.
+    pub fn show_menu(&self, window: &Window, entries: Vec<Option<MenuEntry>>) {
+        let Some(window) = window.gtk_window().window() else { return };
+        let Some(mouse) = window.display().default_seat().and_then(|seat| seat.pointer()) else { return };
+        let menu = gtk::Menu::new();
+        for entry in entries {
+            let Some(MenuEntry { text, enabled, command }) = entry else {
+                menu.append(&gtk::SeparatorMenuItem::new());
+                continue;
+            };
+            let item = gtk::MenuItem::with_label(text);
+            item.set_sensitive(enabled);
+            let proxy = self.proxy.clone();
+            item.connect_activate(move |_| {
+                let _ = proxy.send_event(UserEvent::Command(command.clone()));
+            });
+            menu.append(&item);
+        }
+        menu.show_all();
+        // The click went to the process of the toolbar, so GTK does not know what the menu is for.
+        let mut click = gdk::Event::new(gdk::EventType::ButtonPress);
+        click.set_device(Some(&mouse));
+        let (_, x, y, _) = window.device_position(&mouse);
+        let place = gdk::Rectangle::new(x, y, 1, 1);
+        menu.popup_at_rect(&window, &place, gdk::Gravity::SouthEast, gdk::Gravity::NorthWest, Some(&click));
+        self.menu.replace(Some(menu));
     }
 
     pub fn build_tab(

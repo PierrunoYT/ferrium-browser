@@ -293,6 +293,7 @@
       if (event.button === 1) event.preventDefault();
     };
     tab.onmouseup = event => { if (event.button === 1) send("closeTab", id); };
+    tab.oncontextmenu = () => send("showTabMenu", id);
     tab.onpointerdown = event => {
       if (event.button === 0 && !isButton(event)) {
         drag = { id, x: event.clientX, index: [...$("tabs").children].indexOf(tab), moving: false };

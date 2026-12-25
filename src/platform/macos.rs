@@ -16,7 +16,7 @@ use std::{
 
 use block2::{Block, RcBlock};
 use muda::{
-    Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu,
+    ContextMenu, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu,
     accelerator::{Accelerator, Code, Key, KeyAccelerator, Modifiers},
 };
 use objc2::{
@@ -42,6 +42,7 @@ use objc2_web_kit::{
 };
 use tao::{
     event_loop::{EventLoop, EventLoopProxy},
+    platform::macos::WindowExtMacOS,
     window::{Window, WindowBuilder},
 };
 use wry::{
@@ -57,7 +58,7 @@ use super::{
         open_from_page,
     },
 };
-use crate::{Command, FindQuery, Panel, TabId, UserEvent, blocker::Blocker, engine};
+use crate::{Command, FindQuery, MenuEntry, Panel, TabId, UserEvent, blocker::Blocker, engine};
 
 pub const START_HINT: &str = "It needs macOS 12 or later.";
 /// Without the Safari part, many sites call the browser unsupported.
@@ -123,7 +124,9 @@ pub fn with_icon(
 pub struct Host {
     /// Removed from the menu bar when dropped.
     _menu: Menu,
-    commands: RefCell<Vec<(MenuId, Command)>>,
+    commands: Vec<(MenuId, Command)>,
+    /// Those of the last menu that was shown at the mouse.
+    popup_commands: RefCell<Vec<(MenuId, Command)>>,
     proxy: EventLoopProxy<UserEvent>,
     shell_focused: Rc<Cell<bool>>,
     focus: OnceCell<Retained<FocusObserver>>,
@@ -148,7 +151,8 @@ impl Host {
         menu.init_for_nsapp();
         Ok(Self {
             _menu: menu,
-            commands: RefCell::new(commands),
+            commands,
+            popup_commands: RefCell::default(),
             proxy: proxy.clone(),
             shell_focused: shell_focused.clone(),
             focus: OnceCell::new(),
@@ -206,13 +210,37 @@ impl Host {
         Ok(tab)
     }
 
-    /// The commands chosen in the menu bar, or with its shortcuts, since the last call.
+    /// Shows a menu at the mouse. `None` stands for a line between entries.
+    pub fn show_menu(&self, window: &Window, entries: Vec<Option<MenuEntry>>) {
+        let menu = Menu::new();
+        let mut commands = Vec::new();
+        for entry in entries {
+            let added = match entry {
+                Some(MenuEntry { text, enabled, command }) => {
+                    let item = MenuItem::new(text, enabled, None);
+                    commands.push((item.id().clone(), command));
+                    menu.append(&item)
+                }
+                None => menu.append(&PredefinedMenuItem::separator()),
+            };
+            if let Err(error) = added {
+                eprintln!("ferrium: cannot show the menu: {error}");
+                return;
+            }
+        }
+        self.popup_commands.replace(commands);
+        // Waits until the user has chosen something, which `menu_commands` then returns.
+        unsafe { menu.show_context_menu_for_nsview(window.ns_view(), None) };
+    }
+
+    /// The commands chosen in a menu, or with the shortcuts of the menu bar, since the last call.
     pub fn menu_commands(&self) -> Vec<Command> {
-        let commands = self.commands.borrow();
+        let popup_commands = self.popup_commands.borrow();
         MenuEvent::receiver()
             .try_iter()
             .filter_map(|event| {
-                commands.iter().find(|(id, _)| *id == event.id).map(|(_, command)| command.clone())
+                let mut commands = self.commands.iter().chain(&*popup_commands);
+                commands.find(|(id, _)| *id == event.id).map(|(_, command)| command.clone())
             })
             .collect()
     }
@@ -256,7 +284,7 @@ fn menu(commands: &mut Vec<(MenuId, Command)>) -> muda::Result<Menu> {
                 Code::KeyT,
                 Command::ReopenTab,
             ),
-            &item("Duplicate Tab", cmd | Modifiers::SHIFT, Code::KeyK, Command::DuplicateTab),
+            &item("Duplicate Tab", cmd | Modifiers::SHIFT, Code::KeyK, Command::DuplicateTab(None)),
             &separator(),
             &item("Close Tab", cmd, Code::KeyW, Command::CloseActiveTab),
             &separator(),

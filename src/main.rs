@@ -104,8 +104,12 @@ enum Command {
     CloseTab(TabId),
     CloseActiveTab,
     ReopenTab,
-    /// Opens the address of the active tab once more, next to it.
-    DuplicateTab,
+    /// Opens the address of a tab once more, next to it. Without an ID, that of the active one.
+    DuplicateTab(Option<TabId>),
+    CloseOtherTabs(TabId),
+    CloseTabsToRight(TabId),
+    /// Shows what the user can do with a tab.
+    ShowTabMenu(TabId),
     Navigate(String),
     Back,
     Forward,
@@ -170,6 +174,13 @@ enum Command {
     },
     #[cfg(not(windows))]
     StopFind,
+}
+
+/// A line of a menu that the system shows at the mouse.
+struct MenuEntry {
+    text: &'static str,
+    enabled: bool,
+    command: Command,
 }
 
 #[cfg(not(windows))]
@@ -929,6 +940,52 @@ impl App {
         self.close(index)
     }
 
+    /// Closes these tabs for the user. `stay` is another one, which becomes active if the active one goes.
+    fn close_many(&mut self, tabs: &[TabId], stay: TabId) -> wry::Result<()> {
+        if tabs.contains(&self.tabs[self.active].id)
+            && let Some(index) = self.position(stay)
+        {
+            self.select(index)?;
+        }
+        // Backwards, so that reopening them puts each in its place.
+        for id in tabs.iter().rev() {
+            if let Some(index) = self.position(*id) {
+                self.close_for_user(index)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The other tabs, or only those to the right.
+    fn others(&self, id: TabId, only_right: bool) -> Vec<TabId> {
+        let first = self.position(id).filter(|_| only_right).unwrap_or(0);
+        self.tabs[first..].iter().map(|tab| tab.id).filter(|other| *other != id).collect()
+    }
+
+    fn show_tab_menu(&self, index: usize) {
+        let tab = &self.tabs[index];
+        let entry = |text, enabled, command| Some(MenuEntry { text, enabled, command });
+        let id = tab.id;
+        let mute = if tab.muted { "Unmute tab" } else { "Mute tab" };
+        self.factory.host.show_menu(
+            &self.factory.window,
+            vec![
+                entry("Duplicate tab", tab.save().is_some(), Command::DuplicateTab(Some(id))),
+                entry(mute, tab.page.is_some(), Command::ToggleMute(Some(id))),
+                None,
+                entry("Close tab", true, Command::CloseTab(id)),
+                entry("Close other tabs", !self.others(id, false).is_empty(), Command::CloseOtherTabs(id)),
+                entry(
+                    "Close tabs to the right",
+                    !self.others(id, true).is_empty(),
+                    Command::CloseTabsToRight(id),
+                ),
+                None,
+                entry("Reopen closed tab", !self.closed_tabs.is_empty(), Command::ReopenTab),
+            ],
+        );
+    }
+
     /// Closes a tab. Returns `false` once none are left.
     fn close(&mut self, index: usize) -> wry::Result<bool> {
         // The active tab must have a page, so give one to the next tab before this one is gone.
@@ -1612,11 +1669,22 @@ impl App {
                     self.select(index)?;
                 }
             }
-            Command::DuplicateTab => {
-                if let Some(tab) = self.tabs[self.active].save() {
-                    let index = self.active + 1;
-                    self.tabs.insert(index, self.factory.restore(&tab));
-                    self.select(index)?;
+            Command::DuplicateTab(id) => {
+                if let Some(index) = id.map_or(Some(self.active), |id| self.position(id))
+                    && let Some(tab) = self.tabs[index].save()
+                {
+                    self.tabs.insert(index + 1, self.factory.restore(&tab));
+                    if index < self.active {
+                        self.active += 1;
+                    }
+                    self.select(index + 1)?;
+                }
+            }
+            Command::CloseOtherTabs(id) => self.close_many(&self.others(id, false), id)?,
+            Command::CloseTabsToRight(id) => self.close_many(&self.others(id, true), id)?,
+            Command::ShowTabMenu(id) => {
+                if let Some(index) = self.position(id) {
+                    self.show_tab_menu(index);
                 }
             }
             Command::Navigate(input) => {

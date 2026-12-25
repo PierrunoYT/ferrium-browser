@@ -9,6 +9,7 @@ Notable changes to Ferrium are listed here. The format follows
 ### Added
 
 - Ferrium opens its window where it was, with the same size.
+- Right-clicking a tab opens a menu. It can also close all other tabs, or those to the right.
 
 ### Fixed
 
