@@ -1050,6 +1050,7 @@ impl App {
                             downloads::State::Running => Some("Downloading"),
                             downloads::State::Done => None,
                             downloads::State::Failed => Some("Failed"),
+                            downloads::State::Unclear => Some("May have failed"),
                         };
                         (download.name(), download.path.to_string_lossy().into_owned(), note)
                     })
