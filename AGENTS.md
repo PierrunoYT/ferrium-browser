@@ -36,6 +36,7 @@ it, never end the process yourself.
 |`src/settings.rs`|Settings, except for those of the ad blocker|
 |`src/version.rs`|Looking for a new version|
 |`src/downloads.rs`|The list of downloads on macOS and Linux|
+|`src/handover.rs`|Handing addresses to a Ferrium that runs already|
 |`src/profile.rs`|What the files in the browser profile share|
 |`src/start.rs`|Building the start page|
 | `src/shell.html` | Tab strip and toolbar |

@@ -60,6 +60,24 @@ Source: "..\THIRD-PARTY-LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
 Name: "{autoprograms}\Ferrium"; Filename: "{app}\ferrium.exe"
 Name: "{autodesktop}\Ferrium"; Filename: "{app}\ferrium.exe"; Tasks: desktopicon
 
+; Has Windows offer Ferrium as default browser. Only the user can choose it, in the settings of Windows.
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\FerriumHTML"; ValueType: string; ValueData: "Ferrium HTML Document"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\FerriumHTML\DefaultIcon"; ValueType: string; ValueData: "{app}\ferrium.exe,0"
+Root: HKCU; Subkey: "Software\Classes\FerriumHTML\shell\open\command"; ValueType: string; ValueData: """{app}\ferrium.exe"" ""%1"""
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\Ferrium"; ValueType: string; ValueData: "Ferrium"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\Ferrium\DefaultIcon"; ValueType: string; ValueData: "{app}\ferrium.exe,0"
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\Ferrium\shell\open\command"; ValueType: string; ValueData: """{app}\ferrium.exe"""
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\Ferrium\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "Ferrium"
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\Ferrium\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "A small, simple web browser"
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\Ferrium\Capabilities"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: "{app}\ferrium.exe,0"
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\Ferrium\Capabilities\Startmenu"; ValueType: string; ValueName: "StartMenuInternet"; ValueData: "Ferrium"
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\Ferrium\Capabilities\URLAssociations"; ValueType: string; ValueName: "http"; ValueData: "FerriumHTML"
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\Ferrium\Capabilities\URLAssociations"; ValueType: string; ValueName: "https"; ValueData: "FerriumHTML"
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\Ferrium\Capabilities\FileAssociations"; ValueType: string; ValueName: ".htm"; ValueData: "FerriumHTML"
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\Ferrium\Capabilities\FileAssociations"; ValueType: string; ValueName: ".html"; ValueData: "FerriumHTML"
+Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "Ferrium"; ValueData: "Software\Clients\StartMenuInternet\Ferrium\Capabilities"; Flags: uninsdeletevalue
+
 [Run]
 Filename: "{app}\ferrium.exe"; Description: "{cm:LaunchProgram,Ferrium}"; Flags: nowait postinstall skipifsilent
 

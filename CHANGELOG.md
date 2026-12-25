@@ -13,6 +13,12 @@ Notable changes to Ferrium are listed here. The format follows
 - Bookmarks can be imported from other browsers, and exported for them, in the settings. Folders are not kept.
 - A list of the downloads of the window, which shows each file in its folder. Ctrl+J (⌥⌘L on macOS) opens it. On
   Windows, it is the list of WebView2.
+- Ferrium can be the default browser. The settings have a button for that.
+
+### Changed
+
+- On Windows and Linux, an address that another program or a command opens becomes a new tab in the Ferrium that
+  runs already, rather than a new window.
 
 ## [0.3.1] - 2026-12-25
 

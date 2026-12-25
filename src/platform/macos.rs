@@ -98,6 +98,15 @@ pub fn show_in_folder(file: &Path) -> Result<(), Box<dyn Error>> {
     if shown { Ok(()) } else { Err("the Finder did not show it".into()) }
 }
 
+/// macOS asks the user whether to change it, for `https` along with `http`.
+pub fn become_default_browser() -> Result<&'static str, Box<dyn Error>> {
+    let app = NSBundle::mainBundle().bundleURL();
+    let scheme = ns_string!("http");
+    NSWorkspace::sharedWorkspace()
+        .setDefaultApplicationAtURL_toOpenURLsWithScheme_completionHandler(&app, scheme, None);
+    Ok("Choose Ferrium when macOS asks")
+}
+
 pub fn downloads_dir() -> Option<PathBuf> {
     Some(env::home_dir()?.join("Downloads"))
 }

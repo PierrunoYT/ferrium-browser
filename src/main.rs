@@ -14,6 +14,8 @@ mod directives;
 #[cfg(not(windows))]
 mod downloads;
 mod engine;
+#[cfg(not(target_os = "macos"))]
+mod handover;
 mod history;
 mod platform;
 mod profile;
@@ -134,6 +136,8 @@ enum Command {
     ExportBookmarks,
     /// Whether to look for new versions of Ferrium.
     CheckVersion(bool),
+    /// Has the system open links with Ferrium.
+    BecomeDefaultBrowser,
     /// Shows a downloaded file in its folder.
     #[cfg(not(windows))]
     ShowDownload(std::path::PathBuf),
@@ -288,6 +292,9 @@ enum UserEvent {
     /// A download goes to this file.
     #[cfg(not(windows))]
     DownloadStarted(String, std::path::PathBuf),
+    /// Another Ferrium may have handed addresses over.
+    #[cfg(not(target_os = "macos"))]
+    HandedOver,
     /// A page asks for a popup, which needs a tab.
     #[cfg(windows)]
     NewWindow(platform::PopupRequest),
@@ -583,6 +590,9 @@ struct App {
     latest: LatestVersion,
     #[cfg(not(windows))]
     downloads: downloads::Downloads,
+    /// Tells when another Ferrium hands addresses over. Only the window that keeps its tabs takes them.
+    #[cfg(not(target_os = "macos"))]
+    _handover: Option<platform::FolderWatch>,
     /// Covers the page while it is shown.
     panel: Option<Panel>,
     picker: Option<Picker>,
@@ -602,10 +612,7 @@ struct App {
 
 impl App {
     fn new(event_loop: &EventLoop<UserEvent>) -> Result<Self, Box<dyn std::error::Error>> {
-        // Unlike `args`, this accepts file names that are not valid Unicode.
-        let arguments = env::args_os().skip(1).map(|arg| arg.to_string_lossy().into_owned());
-        let (options, arguments): (Vec<_>, Vec<_>) = arguments.partition(|argument| argument == PRIVATE);
-        let private = !options.is_empty();
+        let (private, arguments) = arguments();
         let folder = platform::profile_dir().ok_or("the folder for the browser profile is unknown")?;
         let blocker = Rc::new(Blocker::open(&folder));
         let window = WindowBuilder::new()
@@ -667,6 +674,8 @@ impl App {
             latest: LatestVersion::open(&folder),
             #[cfg(not(windows))]
             downloads: Default::default(),
+            #[cfg(not(target_os = "macos"))]
+            _handover: None,
             panel: None,
             picker: None,
             suggestions_height: 0.0,
@@ -730,7 +739,26 @@ impl App {
                 }
             }
         }
+        #[cfg(not(target_os = "macos"))]
+        if app.session.is_some()
+            && let Err(error) = app.take_from_others(&folder)
+        {
+            eprintln!("ferrium: cannot take links from others: {error}");
+        }
         Ok(app)
+    }
+
+    /// Opens what other Ferriums hand over from now on.
+    #[cfg(not(target_os = "macos"))]
+    fn take_from_others(&mut self, profile: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+        let folder = handover::folder(profile);
+        std::fs::create_dir_all(&folder)?;
+        let proxy = &self.factory.proxy;
+        let watch = platform::watch_folder(&folder, proxy, || UserEvent::HandedOver)?;
+        // One may have waited since before.
+        let _ = proxy.send_event(UserEvent::HandedOver);
+        self._handover = Some(watch);
+        Ok(())
     }
 
     /// Keeps the open tabs for the next start.
@@ -748,6 +776,39 @@ impl App {
     fn open_tab(&mut self, url: Option<&str>) -> wry::Result<()> {
         let tab = self.factory.build(url, None)?;
         self.add(tab)
+    }
+
+    /// Opens addresses that come from other programs, and shows the window.
+    fn open_from_others(&mut self, addresses: impl IntoIterator<Item = String>) -> wry::Result<()> {
+        let engine = self.settings.get().search;
+        let urls: Vec<String> =
+            addresses.into_iter().filter_map(|address| address::resolve(&address, engine)).collect();
+        if urls.is_empty() {
+            return Ok(());
+        }
+        self.factory.window.set_minimized(false);
+        self.factory.window.set_focus();
+        // On macOS, a link that starts Ferrium arrives after the start page, which may not have loaded yet.
+        let first = &self.tabs[0];
+        let is_loading = first.url.is_empty() && first.pending.is_none();
+        let is_unused = self.tabs.len() == 1 && (is_loading || self.is_new_tab()?);
+        for url in &urls {
+            if let Err(error) = self.open_tab(Some(url)) {
+                eprintln!("ferrium: cannot open {url}: {error}");
+            }
+        }
+        if is_unused && self.tabs.len() > 1 {
+            self.close(0)?;
+        }
+        Ok(())
+    }
+
+    /// Whether the active tab shows the start page and nothing else before.
+    fn is_new_tab(&self) -> wry::Result<bool> {
+        let tab = &self.tabs[self.active];
+        let page = tab.webview();
+        let is_start = tab.url == START && tab.pending.is_none();
+        Ok(is_start && !page.can_go_back()? && !page.can_go_forward()?)
     }
 
     fn add(&mut self, tab: Tab) -> wry::Result<()> {
@@ -1341,6 +1402,12 @@ impl App {
                     None => "Downloaded file".to_owned(),
                 })?;
             }
+            #[cfg(not(target_os = "macos"))]
+            UserEvent::HandedOver => {
+                if let Some(folder) = platform::profile_dir() {
+                    self.open_from_others(handover::receive(&folder))?;
+                }
+            }
             #[cfg(windows)]
             UserEvent::NewWindow(request) => {
                 let tab = self.factory.build(None, None)?;
@@ -1403,11 +1470,8 @@ impl App {
             }
             Command::SwitchToTab(id) => {
                 if let Some(index) = self.position(id) {
-                    let Tab { id: left, ref url, ref pending, .. } = self.tabs[self.active];
-                    let is_new = url == START
-                        && pending.is_none()
-                        && !page.can_go_back()?
-                        && !page.can_go_forward()?;
+                    let left = self.tabs[self.active].id;
+                    let is_new = self.is_new_tab()?;
                     self.select(index)?;
                     if let Some(index) = self.position(left).filter(|_| is_new && left != id) {
                         self.close(index)?;
@@ -1522,6 +1586,13 @@ impl App {
                     self.notify("Could not show the file")?;
                 }
             }
+            Command::BecomeDefaultBrowser => match platform::become_default_browser() {
+                Ok(message) => self.notify(message)?,
+                Err(error) => {
+                    eprintln!("ferrium: cannot become the default browser: {error}");
+                    self.notify("Could not make Ferrium the default browser")?;
+                }
+            },
             Command::ToggleBlocking => {
                 let blocker = &self.factory.blocker;
                 if let Some(url) = self.tabs[self.active].lasting_url() {
@@ -1761,6 +1832,31 @@ impl App {
     }
 }
 
+/// Whether the window is private, and the addresses to open.
+fn arguments() -> (bool, Vec<String>) {
+    // Unlike `args`, this accepts file names that are not valid Unicode.
+    let arguments = env::args_os().skip(1).map(|arg| arg.to_string_lossy().into_owned());
+    let (options, addresses): (Vec<_>, Vec<_>) = arguments.partition(|argument| argument == PRIVATE);
+    (!options.is_empty(), addresses)
+}
+
+/// Lets a Ferrium that runs already open the addresses. Returns whether it does.
+#[cfg(not(target_os = "macos"))]
+fn hand_over() -> bool {
+    let (private, mut addresses) = arguments();
+    addresses.retain(|address| !address.trim().is_empty());
+    let Some(folder) = platform::profile_dir() else { return false };
+    if private || addresses.is_empty() || !SessionFile::is_in_use(&folder) {
+        return false;
+    }
+    #[cfg(windows)]
+    platform::allow_others_to_focus();
+    handover::send(&folder, &addresses).unwrap_or_else(|error| {
+        eprintln!("ferrium: cannot hand the addresses over: {error}");
+        false
+    })
+}
+
 /// Starts Ferrium once more, as all tabs of a process share their data.
 fn open_private_window() -> std::io::Result<()> {
     let mut window = std::process::Command::new(env::current_exe()?).arg(PRIVATE).spawn()?;
@@ -1806,6 +1902,10 @@ fn restart(addresses: &[String]) {
 }
 
 fn main() {
+    #[cfg(not(target_os = "macos"))]
+    if hand_over() {
+        return;
+    }
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     #[cfg(windows)]
     let app = platform::retry(|| App::new(&event_loop), |error| &**error);
@@ -1841,6 +1941,12 @@ fn main() {
             }
             #[cfg(target_os = "macos")]
             Event::MainEventsCleared => browser.run_menu_commands(),
+            #[cfg(target_os = "macos")]
+            Event::Opened { urls } => {
+                let result = browser.open_from_others(urls.into_iter().map(String::from));
+                browser.save_session(false);
+                result.map(|()| true)
+            }
             _ => Ok(true),
         };
         match keep_running {

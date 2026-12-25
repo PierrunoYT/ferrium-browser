@@ -345,6 +345,33 @@ pub fn show_in_folder(file: &Path) -> Result<(), Box<dyn Error>> {
     Ok(gio::AppInfo::launch_default_for_uri(&folder.uri(), None::<&gio::AppLaunchContext>)?)
 }
 
+pub fn become_default_browser() -> Result<&'static str, Box<dyn Error>> {
+    let arguments = ["set", "default-web-browser", "ferrium.desktop"];
+    if Command::new("xdg-settings").args(arguments).status()?.success() {
+        Ok("Ferrium is your default browser now")
+    } else {
+        Err("xdg-settings failed".into())
+    }
+}
+
+/// Ends when it is dropped.
+pub struct FolderWatch(#[expect(dead_code)] gio::FileMonitor);
+
+/// Sends the event whenever something changes in the folder.
+pub fn watch_folder(
+    folder: &Path,
+    proxy: &EventLoopProxy<UserEvent>,
+    event: fn() -> UserEvent,
+) -> Result<FolderWatch, Box<dyn Error>> {
+    let folder = gio::File::for_path(folder);
+    let monitor = folder.monitor_directory(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE)?;
+    let proxy = proxy.clone();
+    monitor.connect_changed(move |_, _, _, _| {
+        let _ = proxy.send_event(event());
+    });
+    Ok(FolderWatch(monitor))
+}
+
 pub fn downloads_dir() -> Option<PathBuf> {
     glib::user_special_dir(UserDirectory::Downloads)
         .or_else(|| env::home_dir().map(|home| home.join("Downloads")))

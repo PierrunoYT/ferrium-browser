@@ -8,6 +8,7 @@ Comment[de]=Ein kleiner, einfacher Webbrowser
 Exec=ferrium %U
 Icon=ferrium
 Categories=Network;WebBrowser;
+MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
 StartupWMClass=ferrium
 Actions=private-window;
 

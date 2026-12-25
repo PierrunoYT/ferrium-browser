@@ -30,13 +30,18 @@ use webview2_com::{
     take_pwstr,
 };
 use windows::{
-    Win32::Foundation::{E_INVALIDARG, HWND},
+    Win32::Foundation::{E_INVALIDARG, HANDLE, HWND, WAIT_OBJECT_0},
+    Win32::Storage::FileSystem::{
+        FILE_NOTIFY_CHANGE_FILE_NAME, FindFirstChangeNotificationW, FindNextChangeNotification,
+    },
+    Win32::System::Threading::{INFINITE, WaitForSingleObject},
     Win32::UI::{
         Input::KeyboardAndMouse::*,
-        Shell::{FOLDERID_Downloads, KF_FLAG_DEFAULT, SHGetKnownFolderPath},
+        Shell::{FOLDERID_Downloads, KF_FLAG_DEFAULT, SHGetKnownFolderPath, ShellExecuteW},
         WindowsAndMessaging::{
-            DestroyWindow, GW_CHILD, GetTopWindow, GetWindow, MB_ICONERROR, MB_OK, MessageBoxW,
-            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+            ASFW_ANY, AllowSetForegroundWindow, DestroyWindow, GW_CHILD, GetTopWindow, GetWindow,
+            MB_ICONERROR, MB_OK, MessageBoxW, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+            SetWindowPos,
         },
     },
     core::{BOOL, HSTRING, Interface, PWSTR, w},
@@ -154,6 +159,53 @@ pub fn data_dir() -> Option<PathBuf> {
 /// Shows the list that WebView2 keeps, next to the page.
 pub fn show_downloads(tab: &WebView) -> wry::Result<()> {
     Ok(unsafe { tab.webview().cast::<ICoreWebView2_9>()?.OpenDefaultDownloadDialog() }?)
+}
+
+/// Only the user can choose the default browser, in the settings of Windows. The installer lists Ferrium there.
+pub fn become_default_browser() -> Result<&'static str, Box<dyn Error>> {
+    let page = w!("ms-settings:defaultapps?registeredAppUser=Ferrium");
+    let result = unsafe { ShellExecuteW(None, w!("open"), page, None, None, SW_SHOWNORMAL) };
+    // Smaller values are errors.
+    if result.0 as usize > 32 {
+        Ok("Choose Ferrium in the settings of Windows")
+    } else {
+        Err(windows::core::Error::from_thread().into())
+    }
+}
+
+/// Lets the Ferrium that opens the addresses of this one come to the front.
+pub fn allow_others_to_focus() {
+    let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+}
+
+/// The thread that watches ends with Ferrium.
+pub struct FolderWatch;
+
+/// Sends the event whenever a file appears in the folder.
+pub fn watch_folder(
+    folder: &Path,
+    proxy: &EventLoopProxy<UserEvent>,
+    event: fn() -> UserEvent,
+) -> Result<FolderWatch, Box<dyn Error>> {
+    struct Sender(EventLoopProxy<UserEvent>);
+    // The channel itself can be used by several threads. Only some of the events cannot go to another one, and
+    // this thread neither makes nor receives those.
+    unsafe impl Send for Sender {}
+
+    let changes = unsafe {
+        FindFirstChangeNotificationW(&HSTRING::from(folder), false, FILE_NOTIFY_CHANGE_FILE_NAME)
+    }?;
+    let (changes, sender) = (changes.0 as usize, Sender(proxy.clone()));
+    thread::spawn(move || {
+        let (changes, sender) = (HANDLE(changes as _), sender);
+        while unsafe { WaitForSingleObject(changes, INFINITE) } == WAIT_OBJECT_0 {
+            let _ = sender.0.send_event(event());
+            if unsafe { FindNextChangeNotification(changes) }.is_err() {
+                break;
+            }
+        }
+    });
+    Ok(FolderWatch)
 }
 
 pub fn downloads_dir() -> Option<PathBuf> {

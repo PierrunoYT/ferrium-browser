@@ -43,7 +43,8 @@ Ferrium is one of the open-source desktop apps from [Pierruno](https://pierruno.
   `/home/me/page.html` work too.
 - **Bookmarks.** The star in the address bar keeps a page. Your bookmarks are in a list that you can search,
   and those of websites are on the start page too.
-- **Moving in.** Import the bookmarks of your last browser, or export yours, in the settings.
+- **Moving in.** Import the bookmarks of your last browser, or export yours, and make Ferrium the default browser
+  in the settings. Links in other programs then open as tabs.
 - **Downloads.** A list shows the downloads of the window and opens their folder.
 - **History.** Ferrium keeps the pages you visit, on your computer only, and suggests them while you type an
   address. You can search the history, remove single pages or clear it.
@@ -203,6 +204,7 @@ cargo test
 | `src/settings.rs` | Settings, such as the search engine |
 | `src/version.rs` | Looking for a new version |
 | `src/downloads.rs` | The list of downloads on macOS and Linux |
+| `src/handover.rs` | Handing addresses to a Ferrium that runs already |
 | `src/blocker.rs` | Ad blocking: settings and filter lists |
 | `src/directives.rs` | Conditions in filter lists |
 | `src/engine.rs`, `src/page.js`, `src/policy.js`, `src/watcher.js` | What the ad blocker runs inside pages |

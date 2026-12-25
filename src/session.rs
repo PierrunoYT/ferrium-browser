@@ -58,6 +58,13 @@ impl SessionFile {
         Ok(Some(Self { path, saved, _lock: lock }))
     }
 
+    /// Whether another Ferrium with these tabs is running.
+    #[cfg(not(target_os = "macos"))]
+    pub fn is_in_use(folder: &Path) -> bool {
+        let lock = File::options().write(true).open(folder.join("session.lock"));
+        lock.is_ok_and(|lock| matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock)))
+    }
+
     pub fn saved(&self) -> &Session {
         &self.saved
     }
@@ -89,6 +96,8 @@ mod tests {
         let mut file = SessionFile::open(&folder).unwrap().unwrap();
         assert_eq!(*file.saved(), Session::default());
         assert!(SessionFile::open(&folder).unwrap().is_none());
+        #[cfg(not(target_os = "macos"))]
+        assert!(SessionFile::is_in_use(&folder));
 
         file.save(session("https://example.com/", ""), false).unwrap();
         file.save(session("https://example.com/", "(1) Chat"), false).unwrap();

@@ -214,6 +214,9 @@
     <h2>Private windows</h2>
     <p>Ferrium forgets their pages, cookies and logins when you close them. Bookmarks, downloads and changed settings stay.</p>
     <button id="openPrivate" class="text">New private window</button>
+    <h2>Default browser</h2>
+    <p>Links in other programs can open in Ferrium.</p>
+    <button id="becomeDefault" class="text">Make Ferrium the default browser</button>
     <h2>Bookmarks</h2>
     <p>Other browsers can export their bookmarks to an HTML file, and import the one that Ferrium saves in your downloads. Folders are not kept.</p>
     <div class="row">
@@ -646,6 +649,7 @@
   $("openPrivate").onclick = () => send("newPrivateWindow");
   $("update").onclick = () => send("showNewVersion");
   $("checkVersion").onchange = event => send("checkVersion", event.target.checked);
+  $("becomeDefault").onclick = () => send("becomeDefaultBrowser");
   $("export").onclick = () => send("exportBookmarks");
   $("import").onclick = () => $("file").click();
   $("file").onchange = async event => {

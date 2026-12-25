@@ -675,6 +675,22 @@ def test_forgets_private_windows():
     app.start()
 
 
+def test_opens_links_of_other_programs_in_a_tab():
+    open_tabs("red", "green")
+    link = url("a", "linked")
+    if MAC:
+        command = ["open", "-a", str(Path(app.binary).parent.parent.parent), link]
+    else:
+        command = [app.binary, link]
+    process = subprocess.run(command, env=app.environment(), timeout=30)
+    check(process.returncode == 0, "the second Ferrium failed")
+    wait_title("linked")
+    app.press("first tab")
+    wait_title("red")
+    app.press("last tab")
+    wait_title("linked")
+
+
 def test_downloads_files():
     app.go(url("a", "before"))
     wait_title("before")
