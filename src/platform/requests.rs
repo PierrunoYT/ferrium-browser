@@ -135,6 +135,12 @@ pub fn reload_without_cache(tab: &WebView, hooks: &TabBlocker, page: &str) -> wr
     })?)
 }
 
+/// Whether a notice stands in place of the page at this address.
+pub fn blocks_page(blocker: &Blocker, url: &str) -> bool {
+    let page = without_fragment(url.to_owned());
+    matches!(judge(blocker, &page, &page, "document", "GET"), Verdict::Block)
+}
+
 /// Calls `blocked` when the number of blocked requests has changed since the toolbar last asked for it.
 pub fn attach(
     webview: &ICoreWebView2,
