@@ -591,11 +591,8 @@ pub fn attach_tab(
 
         let events = proxy.clone();
         tab.controller().add_ZoomFactorChanged(
-            &ZoomFactorChangedEventHandler::create(Box::new(move |controller, _| {
-                let Some(controller) = controller else { return Ok(()) };
-                let mut zoom = 1.0;
-                controller.ZoomFactor(&mut zoom)?;
-                let _ = events.send_event(UserEvent::Zoomed(id, zoom));
+            &ZoomFactorChangedEventHandler::create(Box::new(move |_, _| {
+                let _ = events.send_event(UserEvent::Zoomed(id));
                 Ok(())
             })),
             &mut token,
@@ -656,6 +653,13 @@ pub fn attach_tab(
 
 pub fn set_muted(tab: &WebView, muted: bool) -> wry::Result<()> {
     Ok(unsafe { tab.webview().cast::<ICoreWebView2_8>()?.SetIsMuted(muted) }?)
+}
+
+/// How large the page is now, which the user may have changed with the mouse wheel.
+pub fn zoom(tab: &WebView) -> wry::Result<f64> {
+    let mut zoom = 1.0;
+    unsafe { tab.controller().ZoomFactor(&mut zoom) }?;
+    Ok(zoom)
 }
 
 pub fn stop(tab: &WebView) -> wry::Result<()> {

@@ -294,7 +294,7 @@ enum UserEvent {
     Playing(TabId, bool),
     /// The size of a page changed. WebView2 lets the user do that with the mouse wheel, too.
     #[cfg(windows)]
-    Zoomed(TabId, f64),
+    Zoomed(TabId),
     /// An error replaced the page at this address. Arrives before the tab stops loading.
     Failed(TabId, String),
     /// A tab started to load this address.
@@ -1584,15 +1584,18 @@ impl App {
                 }
             }
             #[cfg(windows)]
-            UserEvent::Zoomed(id, zoom) => {
-                if let Some(index) = self.position(id) {
-                    let Tab { url, loading, page, .. } = &self.tabs[index];
+            UserEvent::Zoomed(id) => {
+                if let Some(index) = self.position(id)
+                    && let Tab { url, loading, page: Some(page), .. } = &self.tabs[index]
+                {
+                    // A fast mouse wheel may have gone on since this event.
+                    let zoom = platform::zoom(&page.webview)?;
                     let is = |other: f64| (other - zoom).abs() < 0.001;
                     // For the next page, WebView2 goes back to the size that Ferrium has set.
-                    let is_reset = *loading && page.as_ref().is_some_and(|page| is(page.zoom.get()));
+                    let is_reset = *loading && is(page.zoom.get());
                     if !is_reset && !is(self.zoom_levels.get(url)) {
                         let url = url.clone();
-                        self.set_zoom(&url, zoom, Some(id))?;
+                        self.set_zoom(&url, zoom)?;
                     }
                 }
             }
@@ -2050,17 +2053,18 @@ impl App {
     /// Changes the size of the pages of the site in the active tab.
     fn zoom(&mut self, change: impl Fn(f64) -> f64) -> wry::Result<()> {
         let url = self.tabs[self.active].url.clone();
-        self.set_zoom(&url, change(self.zoom_levels.get(&url)), None)
+        self.set_zoom(&url, change(self.zoom_levels.get(&url)))
     }
 
-    /// Changes the size of the pages of a site. `changed` is a tab that has this size already.
-    fn set_zoom(&mut self, url: &str, zoom: f64, changed: Option<TabId>) -> wry::Result<()> {
+    /// Changes the size of the pages of a site. This includes the tab where the user turned the mouse wheel:
+    /// WebView2 would otherwise go back to the size before when that loads another page.
+    fn set_zoom(&mut self, url: &str, zoom: f64) -> wry::Result<()> {
         if let Err(error) = self.zoom_levels.set(url, zoom) {
             eprintln!("ferrium: cannot save the zoom level: {error}");
             self.notify("Could not save the size of this site")?;
         }
         for tab in &self.tabs {
-            if Some(tab.id) != changed && zoom::same_site(&tab.url, url) {
+            if zoom::same_site(&tab.url, url) {
                 self.apply_zoom(tab)?;
             }
         }
