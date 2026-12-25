@@ -5,13 +5,13 @@
 //! The settings, kept in the browser profile. The ad blocker has its own.
 
 use std::{
-    fs, io,
+    io,
     path::{Path, PathBuf},
 };
 
 use serde::{Deserialize, Serialize};
 
-use crate::profile::{lock, replace_file};
+use crate::profile::{lock, read_json, replace_file};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -77,7 +77,11 @@ pub struct SettingsFile {
 impl SettingsFile {
     pub fn open(folder: &Path) -> Self {
         let path = folder.join("settings.json");
-        Self { settings: read(&path), path }
+        let settings = read_json(&path).unwrap_or_else(|error| {
+            eprintln!("ferrium: cannot read the settings: {error}");
+            None
+        });
+        Self { settings: settings.unwrap_or_default(), path }
     }
 
     pub fn get(&self) -> Settings {
@@ -87,7 +91,7 @@ impl SettingsFile {
     pub fn change(&mut self, change: impl FnOnce(&mut Settings)) -> io::Result<()> {
         let _lock = lock(&self.path)?;
         // Another running Ferrium may have changed them.
-        let mut settings = read(&self.path);
+        let mut settings: Settings = read_json(&self.path)?.unwrap_or_default();
         change(&mut settings);
         replace_file(&self.path, &serde_json::to_vec_pretty(&settings)?)?;
         self.settings = settings;
@@ -95,12 +99,10 @@ impl SettingsFile {
     }
 }
 
-fn read(path: &Path) -> Settings {
-    fs::read(path).ok().and_then(|json| serde_json::from_slice(&json).ok()).unwrap_or_default()
-}
-
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]

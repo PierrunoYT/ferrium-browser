@@ -29,7 +29,7 @@ use url::Url;
 use crate::{
     directives::translate,
     platform,
-    profile::{lock, replace_file},
+    profile::{lock, read_json, replace_file},
 };
 
 #[derive(Clone, Copy)]
@@ -113,11 +113,9 @@ struct Settings {
     lists: Vec<String>,
 }
 
-impl Settings {
-    fn read(file: &Path) -> Self {
-        let saved = fs::read(file).ok().and_then(|json| serde_json::from_slice(&json).ok());
-        let new = Self { enabled: true, allowed_sites: Vec::new(), rules: String::new(), lists: Vec::new() };
-        saved.unwrap_or(new)
+impl Default for Settings {
+    fn default() -> Self {
+        Self { enabled: true, allowed_sites: Vec::new(), rules: String::new(), lists: Vec::new() }
     }
 }
 
@@ -148,6 +146,8 @@ pub type ListText = (String, bool);
 struct Update {
     /// Missing if the lists are the same as before.
     list: Option<platform::PreparedList>,
+    /// When it started to read the lists.
+    time: SystemTime,
     /// The other lists can still be used after this.
     error: Option<io::Error>,
 }
@@ -160,7 +160,8 @@ pub struct Blocker {
     pub filter: RefCell<Option<platform::Filter>>,
     /// Reads or downloads the lists, and prepares them.
     worker: RefCell<Option<Receiver<Update>>>,
-    list_loaded: Cell<bool>,
+    /// When the lists in use were read.
+    loaded: Cell<Option<SystemTime>>,
     /// Whether the user changed the rules or lists after the worker read them.
     outdated: Cell<bool>,
     /// Whether WebKit is still compiling the last lists. It must not get the next ones before it has finished.
@@ -172,13 +173,17 @@ impl Blocker {
     /// Starts to read the lists, if there are any.
     pub fn open(folder: &Path) -> Self {
         let settings_file = folder.join("adblock.json");
+        let settings = read_json(&settings_file).unwrap_or_else(|error| {
+            eprintln!("ferrium: cannot read the settings of the ad blocker: {error}");
+            None
+        });
         let blocker = Self {
-            settings: RefCell::new(Settings::read(&settings_file)),
+            settings: RefCell::new(settings.unwrap_or_default()),
             settings_file,
             lists_folder: folder.join("lists"),
             filter: RefCell::new(None),
             worker: RefCell::new(None),
-            list_loaded: Cell::new(false),
+            loaded: Cell::new(None),
             outdated: Cell::new(false),
             installing: Cell::new(false),
             next_check: Cell::new(Instant::now()),
@@ -203,7 +208,7 @@ impl Blocker {
         self.finish(update)
     }
 
-    fn finish(&self, Update { list, error }: Update) -> Option<platform::PreparedList> {
+    fn finish(&self, Update { list, time, error }: Update) -> Option<platform::PreparedList> {
         let now = Instant::now();
         if let Some(error) = &error {
             eprintln!("ferrium: cannot update the ad blocker: {error}");
@@ -215,7 +220,7 @@ impl Blocker {
         }
         self.next_check.set(if error.is_some() { now + RETRY } else { now });
         if list.is_some() {
-            self.list_loaded.set(true);
+            self.loaded.set(Some(time));
         }
         list
     }
@@ -223,7 +228,7 @@ impl Blocker {
     /// Reads the lists again, because the user changed them or because WebKit lost what it had compiled.
     pub fn reload_list(&self) {
         self.outdated.set(true);
-        self.list_loaded.set(false);
+        self.loaded.set(None);
         self.next_check.set(Instant::now());
     }
 
@@ -337,7 +342,7 @@ impl Blocker {
     fn change(&self, change: impl FnOnce(&mut Settings)) -> io::Result<()> {
         let _lock = lock(&self.settings_file)?;
         // Another running Ferrium may have changed them.
-        let mut settings = Settings::read(&self.settings_file);
+        let mut settings: Settings = read_json(&self.settings_file)?.unwrap_or_default();
         change(&mut settings);
         replace_file(&self.settings_file, &serde_json::to_vec_pretty(&settings)?)?;
         *self.settings.borrow_mut() = settings;
@@ -355,7 +360,8 @@ impl Blocker {
             Some(worker) => match worker.try_recv() {
                 Err(TryRecvError::Empty) => return (now + WORKER_CHECK, None),
                 Err(TryRecvError::Disconnected) => {
-                    Some(Update { list: None, error: Some(io::Error::other("the worker failed")) })
+                    let error = Some(io::Error::other("the worker failed"));
+                    Some(Update { list: None, time: SystemTime::now(), error })
                 }
                 Ok(update) => Some(update),
             },
@@ -368,12 +374,20 @@ impl Blocker {
         if now < self.next_check.get() {
             return (self.next_check.get(), None);
         }
-        // Old lists are better than none until the new ones have arrived. Without any, this gets rid of rules
-        // that the user has deleted.
-        let read = !self.list_loaded.get() && (self.has_lists() || self.filter.borrow().is_some());
         let folder = self.lists_folder.clone();
         let Settings { rules, lists, .. } = self.settings.borrow().clone();
         let added: Vec<AddedList> = lists.iter().map(|url| AddedList::new(url)).collect();
+        let read = match self.loaded.get() {
+            // Another running Ferrium may have downloaded new ones.
+            Some(time) => all_lists(&added).any(|list| {
+                let modified = fs::metadata(folder.join(list.file)).and_then(|file| file.modified());
+                // A date in the future would have them read again and again.
+                modified.is_ok_and(|modified| modified > time && modified.elapsed().is_ok())
+            }),
+            // Old lists are better than none until the new ones have arrived. Without any, this gets rid of
+            // rules that the user has deleted.
+            None => self.has_lists() || self.filter.borrow().is_some(),
+        };
         if !self.is_enabled() || (!read && !all_lists(&added).any(|list| is_outdated(list, &folder))) {
             self.next_check.set(now + CHECK_AGAIN);
             return (self.next_check.get(), None);
@@ -382,12 +396,13 @@ impl Blocker {
         let (sender, receiver) = mpsc::channel();
         thread::spawn(move || {
             let (changed, error) = if read { (true, None) } else { download_lists(&folder, &added) };
+            let time = SystemTime::now();
             let list = changed.then(|| {
                 let mut lists = read_lists(&folder, &added);
                 lists.push((translate(&rules), true));
                 platform::prepare_list(lists)
             });
-            let _ = sender.send(Update { list, error });
+            let _ = sender.send(Update { list, time, error });
         });
         *self.worker.borrow_mut() = Some(receiver);
         (now + WORKER_CHECK, None)
@@ -425,7 +440,7 @@ fn site(page: &str) -> Option<String> {
 }
 
 /// Whether the host is that site or a part of it, such as `sport.news.test` of `news.test`.
-fn belongs_to(host: &str, site: &str) -> bool {
+pub fn belongs_to(host: &str, site: &str) -> bool {
     host.strip_suffix(site).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
 }
 
@@ -560,6 +575,15 @@ mod tests {
 
         let blocker = Blocker::open(&folder);
         assert_eq!(blocker.rules(), "||ads.test^\nnews.test###ad\n");
+
+        // What cannot be read must not be replaced.
+        let file = folder.join("adblock.json");
+        let saved = fs::read(&file).unwrap();
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        assert!(blocker.allow("https://b.test/").is_err());
+        fs::remove_dir(&file).unwrap();
+        fs::write(&file, saved).unwrap();
         assert_eq!(blocker.allowed_sites(), ["a.test"]);
         assert_eq!(blocker.added_lists(), [("https://lists.test/a.txt".to_owned(), false)]);
         blocker.remove_list("https://lists.test/a.txt").unwrap();
@@ -590,6 +614,34 @@ mod tests {
             let third = blocker.worker.borrow_mut().take().unwrap().recv().unwrap();
             assert!(third.list.is_some() && third.error.is_none());
         }
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn reads_lists_that_another_ferrium_has_downloaded() {
+        let folder = std::env::temp_dir().join(format!("ferrium-lists-{}", std::process::id()));
+        fs::create_dir_all(folder.join("lists")).unwrap();
+        for list in LISTS {
+            fs::write(folder.join("lists").join(list.file), "! Title").unwrap();
+        }
+        let blocker = Blocker::open(&folder);
+        let update = blocker.worker.borrow_mut().take().unwrap().recv().unwrap();
+        assert!(blocker.finish(update).is_some());
+        blocker.update();
+        assert!(blocker.worker.borrow().is_none(), "the lists are the same");
+
+        let file = fs::File::options().write(true).open(folder.join("lists/easylist.txt")).unwrap();
+        file.set_modified(SystemTime::now() + Duration::from_secs(60)).unwrap();
+        blocker.next_check.set(Instant::now());
+        blocker.update();
+        assert!(blocker.worker.borrow().is_none(), "a date in the future is no reason to read them");
+
+        file.set_modified(SystemTime::now()).unwrap();
+        blocker.loaded.set(Some(SystemTime::now() - Duration::from_secs(5)));
+        blocker.next_check.set(Instant::now());
+        blocker.update();
+        assert!(blocker.worker.borrow().is_some());
+        let _ = blocker.worker.borrow_mut().take().unwrap().recv();
         fs::remove_dir_all(folder).unwrap();
     }
 

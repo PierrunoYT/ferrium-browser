@@ -10,6 +10,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use serde::de::DeserializeOwned;
+
 /// Keeps other running Ferriums from changing the file until the result is dropped. Take it before reading
 /// what is about to be changed.
 pub fn lock(path: &Path) -> io::Result<File> {
@@ -19,6 +21,23 @@ pub fn lock(path: &Path) -> io::Result<File> {
     let lock = File::create(with_suffix(path, ".lock"))?;
     lock.lock()?;
     Ok(lock)
+}
+
+/// Reads a file that Ferrium has written, or `None` if there is none. Keeps a copy of a damaged one, so that it
+/// can be saved by hand after Ferrium has replaced it.
+pub fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+    let json = match fs::read(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        json => json?,
+    };
+    match serde_json::from_slice(&json) {
+        Ok(value) => Ok(Some(value)),
+        Err(error) => {
+            eprintln!("ferrium: {} is damaged: {error}", path.display());
+            fs::write(with_suffix(path, ".damaged"), json)?;
+            Ok(None)
+        }
+    }
 }
 
 /// Writes the whole file. The old one stays intact if Ferrium stops halfway.

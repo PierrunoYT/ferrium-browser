@@ -12,7 +12,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::profile::replace_file;
+use crate::profile::{read_json, replace_file};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SavedTab {
@@ -53,9 +53,9 @@ impl SessionFile {
             Err(fs::TryLockError::Error(error)) => return Err(error),
         }
         let path = folder.join("session.json");
-        // A damaged file must not keep Ferrium from starting.
-        let saved = fs::read(&path).ok().and_then(|json| serde_json::from_slice(&json).ok());
-        Ok(Some(Self { path, saved: saved.unwrap_or_default(), _lock: lock }))
+        // Without knowing the tabs of the last time, do not replace them.
+        let saved = read_json(&path)?.unwrap_or_default();
+        Ok(Some(Self { path, saved, _lock: lock }))
     }
 
     pub fn saved(&self) -> &Session {
@@ -103,6 +103,12 @@ mod tests {
 
         fs::write(folder.join("session.json"), "{").unwrap();
         assert_eq!(*SessionFile::open(&folder).unwrap().unwrap().saved(), Session::default());
+        assert_eq!(fs::read_to_string(folder.join("session.json.damaged")).unwrap(), "{");
+
+        // A folder in its place cannot be read either.
+        fs::remove_file(folder.join("session.json")).unwrap();
+        fs::create_dir(folder.join("session.json")).unwrap();
+        assert!(SessionFile::open(&folder).is_err());
         fs::remove_dir_all(folder).unwrap();
     }
 }
