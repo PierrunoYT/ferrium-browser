@@ -11,7 +11,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{platform, profile::replace_file};
+use crate::{
+    platform,
+    profile::{lock, replace_file},
+};
 
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 /// Leads to the page of the latest version, whose address ends with its number.
@@ -50,11 +53,6 @@ impl LatestVersion {
         self.number = number.filter(|number| parse(number).is_some());
     }
 
-    /// Whether `update` would check now.
-    pub fn is_due(&self) -> bool {
-        self.worker.is_none() && Instant::now() >= self.next_check
-    }
-
     /// Checks if the last time was long ago. Returns when to call this again, and whether the number may have
     /// changed.
     pub fn update(&mut self) -> (Instant, bool) {
@@ -79,7 +77,11 @@ impl LatestVersion {
         }
         let file = self.file.clone();
         self.worker = Some(thread::spawn(move || {
-            if let Err(error) = check().and_then(|number| replace_file(&file, number.as_bytes())) {
+            let save = |number: String| {
+                let _lock = lock(&file)?;
+                replace_file(&file, number.as_bytes())
+            };
+            if let Err(error) = check().and_then(save) {
                 eprintln!("ferrium: cannot check for a new version: {error}");
             }
         }));

@@ -4,6 +4,14 @@ Notable changes to Ferrium are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Changed settings, rules and filter lists reach the other open windows when you go back to them. A filter list
+  that you removed in one window no longer comes back from another, and open start pages use the new search engine.
+- Private windows, and windows that do not look for new versions, no longer read the settings all the time.
+
 ## [0.5.0] - 2026-12-25
 
 ### Added

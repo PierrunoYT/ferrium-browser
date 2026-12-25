@@ -58,6 +58,8 @@ const PICKER_CHECK: Duration = Duration::from_millis(200);
 /// Height of the tab strip and toolbar in logical pixels; must match `#strip` and `#bar` in `shell.html`.
 const SHELL_HEIGHT: f64 = 82.0;
 const ZOOM_STEP: f64 = 1.1;
+/// How often to look for settings that another window has changed, besides when the user comes back to this one.
+const SETTINGS_CHECK: Duration = Duration::from_secs(60 * 60);
 /// How many closed tabs can be reopened.
 const MAX_CLOSED_TABS: usize = 25;
 /// The argument that opens a private window.
@@ -594,6 +596,7 @@ struct App {
     bookmarks: Bookmarks,
     history: History,
     settings: SettingsFile,
+    next_settings_check: Instant,
     latest: LatestVersion,
     #[cfg(not(windows))]
     downloads: downloads::Downloads,
@@ -678,6 +681,7 @@ impl App {
             session,
             history: History::open(&folder),
             settings: SettingsFile::open(&folder),
+            next_settings_check: Instant::now() + SETTINGS_CHECK,
             latest: LatestVersion::open(&folder),
             #[cfg(not(windows))]
             downloads: Default::default(),
@@ -1133,10 +1137,13 @@ impl App {
 
     /// Does what has to happen from time to time. Returns when to call this again.
     fn update(&mut self) -> Instant {
-        let mut next = self.update_blocker();
-        if self.latest.is_due() {
-            self.settings.reload();
+        // A list that another window has removed must not be downloaded again.
+        if (Instant::now() >= self.next_settings_check || self.factory.blocker.is_due())
+            && let Err(error) = self.reload_settings()
+        {
+            eprintln!("ferrium: {error}");
         }
+        let mut next = self.update_blocker().min(self.next_settings_check);
         if self.checks_version() {
             let (next_check, checked) = self.latest.update();
             next = next.min(next_check);
@@ -1152,6 +1159,26 @@ impl App {
                 next
             }
         }
+    }
+
+    /// Takes over the settings that another window has changed.
+    fn reload_settings(&mut self) -> wry::Result<()> {
+        self.next_settings_check = Instant::now() + SETTINGS_CHECK;
+        let before = self.settings.get();
+        self.settings.reload();
+        let settings = self.settings.get();
+        if settings.search != before.search {
+            self.fill_start_pages()?;
+        }
+        let blocker_changed = self.factory.blocker.reload();
+        if blocker_changed {
+            self.apply_filter();
+            if self.panel == Some(Panel::AdBlocking) {
+                self.show_blocker_settings()?;
+                self.call_shell("refreshPanel", &())?;
+            }
+        }
+        if blocker_changed || settings != before { self.render() } else { Ok(()) }
     }
 
     /// A private window leaves this to the others.
@@ -1186,9 +1213,7 @@ impl App {
             self.call_shell("refreshPanel", &())?;
             return self.notify("Could not save the bookmarks");
         }
-        for tab in &self.tabs {
-            self.fill_start_page(tab)?;
-        }
+        self.fill_start_pages()?;
         self.render()
     }
 
@@ -1205,10 +1230,7 @@ impl App {
     /// Also brings the start pages up to date.
     fn set_search_engine(&mut self, engine: SearchEngine) -> wry::Result<()> {
         self.change_settings(|settings| settings.search = engine)?;
-        for tab in &self.tabs {
-            self.fill_start_page(tab)?;
-        }
-        Ok(())
+        self.fill_start_pages()
     }
 
     fn import_bookmarks(&mut self, new: Vec<Bookmark>) -> wry::Result<()> {
@@ -1241,6 +1263,10 @@ impl App {
                 self.notify("Could not save the bookmarks")
             }
         }
+    }
+
+    fn fill_start_pages(&self) -> wry::Result<()> {
+        self.tabs.iter().try_for_each(|tab| self.fill_start_page(tab))
     }
 
     /// Lists the bookmarks and sets the search engine if the tab shows the start page.
@@ -1834,6 +1860,9 @@ impl App {
     }
 
     fn window_event(&mut self, event: WindowEvent) -> wry::Result<()> {
+        if matches!(event, WindowEvent::Focused(true)) {
+            self.reload_settings()?;
+        }
         match event {
             WindowEvent::Resized(_) => self.layout(),
             // macOS and GTK return the keyboard to the right webview themselves.

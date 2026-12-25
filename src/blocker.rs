@@ -226,6 +226,32 @@ impl Blocker {
         list
     }
 
+    /// Whether `update` is about to look for new lists.
+    pub fn is_due(&self) -> bool {
+        !self.installing.get() && self.worker.borrow().is_none() && Instant::now() >= self.next_check.get()
+    }
+
+    /// Takes over what another running Ferrium has changed. Returns whether there was anything.
+    pub fn reload(&self) -> bool {
+        // What cannot be read has not changed.
+        let Ok(Some(new)) = read_json::<Settings>(&self.settings_file) else { return false };
+        if new == *self.settings.borrow() {
+            return false;
+        }
+        let old = self.settings.replace(new);
+        let new = self.settings.borrow();
+        for url in old.lists.iter().filter(|url| !new.lists.contains(url)) {
+            // This Ferrium may have downloaded it after the other one had deleted it.
+            let _ = fs::remove_file(self.lists_folder.join(AddedList::new(url).file));
+        }
+        if (&old.rules, &old.lists) != (&new.rules, &new.lists) {
+            self.reload_list();
+        } else if new.enabled && !old.enabled {
+            self.next_check.set(Instant::now());
+        }
+        true
+    }
+
     /// Reads the lists again, because the user changed them or because WebKit lost what it had compiled.
     pub fn reload_list(&self) {
         self.outdated.set(true);
@@ -644,6 +670,37 @@ mod tests {
         blocker.update();
         assert!(blocker.worker.borrow().is_some());
         let _ = blocker.worker.borrow_mut().take().unwrap().recv();
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn follows_what_another_ferrium_changes() {
+        let folder = std::env::temp_dir().join(format!("ferrium-follow-{}", std::process::id()));
+        fs::create_dir_all(folder.join("lists")).unwrap();
+        for list in LISTS {
+            fs::write(folder.join("lists").join(list.file), "! Title").unwrap();
+        }
+        let url = "https://lists.test/a.txt";
+        let other = Blocker::open(&folder);
+        other.add_list(url).unwrap();
+        let file = folder.join("lists").join(AddedList::new(url).file);
+        fs::write(&file, "||ads.test^").unwrap();
+        let blocker = Blocker::open(&folder);
+        let update = blocker.worker.borrow_mut().take().unwrap().recv().unwrap();
+        assert!(blocker.finish(update).is_some() && !blocker.reload());
+
+        other.remove_list(url).unwrap();
+        other.allow("https://news.test/").unwrap();
+        // The download had started before.
+        fs::write(&file, "||ads.test^").unwrap();
+        assert!(blocker.reload() && !blocker.reload());
+        assert!(blocker.added_lists().is_empty() && !file.exists());
+        assert_eq!(blocker.allowed_sites(), ["news.test"]);
+        // Its rules have to go, too.
+        assert!(blocker.is_due());
+        blocker.update();
+        let update = blocker.worker.borrow_mut().take().unwrap().recv().unwrap();
+        assert!(update.error.is_none() && blocker.finish(update).is_some());
         fs::remove_dir_all(folder).unwrap();
     }
 
