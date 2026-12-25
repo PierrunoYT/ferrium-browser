@@ -311,6 +311,8 @@
 
   window.render = next => {
     const switched = state?.active !== next.active;
+    // A quick user types before Ferrium has sent anything.
+    const early = !state && document.activeElement === address && address.value !== "";
     // Leave the field alone while the user is typing in it. Text left there while using the page goes
     // when the page moves on, so that the field never shows another site's address.
     const typing = state && document.activeElement === address && address.value !== shownUrl()
@@ -377,7 +379,7 @@
 
     if (next.panel !== shownPanel) showPanel(next.panel);
 
-    if (switched || (!typing && address.value !== shownUrl())) {
+    if (!early && (switched || (!typing && address.value !== shownUrl()))) {
       showSuggestions([]);
       showUrl();
       if (document.activeElement === address) address.select();
@@ -389,6 +391,7 @@
   function showPanel(panel) {
     shownPanel = panel;
     $("panel").hidden = !panel;
+    if (panel) $("find").hidden = true;
     $("items").replaceChildren();
     $("empty").hidden = true;
     $("search").value = "";
@@ -470,6 +473,8 @@
   };
 
   let savedRules = "";
+  let sentRules = "";
+  window.rulesSaved = () => { savedRules = sentRules; };
   window.showBlockerSettings = ({ rules, lists }) => {
     const field = $("rules");
     if (field.value === savedRules) field.value = rules;
@@ -617,9 +622,9 @@
   $("shield").onclick = () => send("toggleBlocking");
   $("pick").onclick = () => send("pickElement");
   $("save").onclick = () => {
-    // The answer may have more rules, from another window.
-    savedRules = $("rules").value;
-    send("setRules", savedRules);
+    // The answer may have more rules, from another window. Without an answer, they are not saved.
+    sentRules = $("rules").value;
+    send("setRules", sentRules);
   };
   $("add").onsubmit = event => {
     event.preventDefault();

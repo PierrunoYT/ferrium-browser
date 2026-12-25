@@ -794,6 +794,8 @@ impl App {
 
     fn show_panel(&mut self, panel: Panel) -> wry::Result<()> {
         self.show_shell()?;
+        #[cfg(not(windows))]
+        platform::stop_find(self.tabs[self.active].webview());
         self.panel = Some(panel);
         self.layout()?;
         self.tabs[self.active].webview().set_visible(false)?;
@@ -961,6 +963,7 @@ impl App {
             Ok(()) => Ok(()),
             Err(error) => {
                 eprintln!("ferrium: cannot change the history: {error}");
+                self.call_shell("refreshPanel", &())?;
                 self.notify("Could not change the history")
             }
         }
@@ -970,6 +973,7 @@ impl App {
     fn change_blocking(&self, saved: std::io::Result<()>) -> wry::Result<()> {
         if let Err(error) = saved {
             eprintln!("ferrium: cannot save the settings of the ad blocker: {error}");
+            self.call_shell("refreshPanel", &())?;
             return self.notify("Could not change the ad blocker");
         }
         self.apply_filter();
@@ -1022,6 +1026,7 @@ impl App {
     ) -> wry::Result<()> {
         if let Err(error) = change(&mut self.bookmarks) {
             eprintln!("ferrium: cannot save the bookmarks: {error}");
+            self.call_shell("refreshPanel", &())?;
             return self.notify("Could not save the bookmarks");
         }
         for tab in &self.tabs {
@@ -1374,7 +1379,10 @@ impl App {
                 let blocker = &self.factory.blocker;
                 if let Some(url) = self.tabs[self.active].lasting_url() {
                     let active = blocker.is_active_on(&url);
+                    let url = url.into_owned();
                     self.change_blocking(if active { blocker.allow(&url) } else { blocker.disallow(&url) })?;
+                    // The notice in place of a blocked page counts as failed, but the page may load now.
+                    self.tabs[self.active].failed = None;
                     // Ads that are in the cache already would stay.
                     if let Some(Page { webview, hooks }) = &self.tabs[self.active].page {
                         platform::reload_without_cache(webview, hooks, &url)?;
@@ -1390,6 +1398,7 @@ impl App {
                 let done = saved.is_ok();
                 self.change_blocking(saved)?;
                 if done {
+                    self.call_shell("rulesSaved", &())?;
                     self.show_blocker_settings()?;
                     self.notify("Rules saved")?;
                 }
@@ -1636,7 +1645,10 @@ fn main() {
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         let Some(browser) = &mut app else { return };
-        *control_flow = ControlFlow::WaitUntil(browser.update());
+        let next = browser.update();
+        #[cfg(target_os = "linux")]
+        platform::wake_at(next);
+        *control_flow = ControlFlow::WaitUntil(next);
         let keep_running = match event {
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => Ok(false),
             // On macOS, quitting from the menu ends the loop without closing the window.

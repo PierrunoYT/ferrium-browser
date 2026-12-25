@@ -39,6 +39,7 @@ RULES = f"""! Title: Test rules
 ||bad.{DOMAIN}^$document
 ||shop.{DOMAIN}^$removeparam=utm
 ##.plain
+shop.{DOMAIN}#@#.banner
 a.{DOMAIN}##+js(set, probe, true)
 b.{DOMAIN}##+js(set, probe, true)
 """
@@ -50,11 +51,12 @@ LISTS = ["ublock-filters", "ublock-badware", "ublock-privacy", "ublock-quick-fix
 PAGE = """<!doctype html><meta charset="utf-8"><title>loading</title>
 <style>body {{ margin: 0 }} a, iframe, button {{ display: block; width: 100%; height: 300px; border: 0 }}</style>
 <script>const first = String(window.probe);</script>
-{content}<div class="plain">ad</div>
+{content}<div class="plain">ad</div><div class="banner">news</div>
 <script>
 addEventListener("load", () => {{
   const plain = getComputedStyle(document.querySelector(".plain")).display;
-  document.title = "{name} probe=" + first + " plain=" + plain + " ads=" + (window.loaded ?? 0);
+  const banner = getComputedStyle(document.querySelector(".banner")).display;
+  document.title = "{name} probe=" + first + " plain=" + plain + " ads=" + (window.loaded ?? 0) + " banner=" + banner;
 }});
 </script>"""
 
@@ -384,6 +386,12 @@ def test_hides_elements_from_the_first_page_on():
     wait_title("third probe=true plain=none")
 
 
+def test_hides_nothing_because_of_exceptions():
+    # The exception for another site must not hide the banner on this one.
+    app.go(url("a", "harmless"))
+    wait_title("harmless probe=true plain=none ads=0 banner=block")
+
+
 def test_shows_a_notice_and_goes_past_it():
     app.go(url("a", "one"))
     wait_title("one")
@@ -428,6 +436,7 @@ def test_opens_a_blocked_page_with_the_shield():
     wait_title("Page blocked")
     app.click_shield()
     wait_title("trusted probe=undefined plain=block")
+    wait_for("the page is not in the history", lambda: url("bad", "trusted") in saved("history.jsonl"))
     app.click_shield()
     wait_title("Page blocked")
 
