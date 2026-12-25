@@ -1419,11 +1419,11 @@ impl App {
                     .map(|(id, SavedTab { url, title })| (id, Bookmark { title, url }))
                     .unzip();
                 let pages = self.history.suggest(&input, self.bookmarks.list().iter().chain(&open));
-                let tab_of = |page: &Bookmark| {
-                    open.iter().position(|open| open.url == page.url).map(|index| ids[index])
+                let suggested = |page: Bookmark| match history::find_tab(&input, &page.url, &open) {
+                    Some(index) => SuggestedPage { page: open[index].clone(), tab: Some(ids[index]) },
+                    None => SuggestedPage { page, tab: None },
                 };
-                let pages =
-                    pages.into_iter().map(|page| SuggestedPage { tab: tab_of(&page), page }).collect();
+                let pages = pages.into_iter().map(suggested).collect();
                 self.call_shell("suggest", &Suggestions { input, pages })?;
             }
             Command::ResizeSuggestions(height) => {

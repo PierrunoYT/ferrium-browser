@@ -147,6 +147,16 @@ impl History {
     }
 }
 
+/// Which of the open tabs to offer for a suggested address. Several can show it with different titles, so the
+/// one that fits what the user has typed goes first.
+pub fn find_tab(input: &str, url: &str, open: &[Bookmark]) -> Option<usize> {
+    let input = input.trim().to_lowercase();
+    let search = Search::new(short(&input));
+    let same = |tab: &&Bookmark| tab.url == url;
+    let fits = |tab: &Bookmark| same(&tab) && search.matches(&tab.title, &tab.url);
+    open.iter().position(fits).or_else(|| open.iter().position(|tab| same(&tab)))
+}
+
 /// What people type of an address.
 fn short(url: &str) -> &str {
     let url = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")).unwrap_or(url);
@@ -193,6 +203,19 @@ fn write(path: &Path, pages: &[VisitedPage]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_tab_with_the_title_that_was_typed() {
+        let tab = |title: &str, url: &str| Bookmark { title: title.into(), url: url.into() };
+        let mail = "https://mail.test/";
+        let open = [tab("Rust", "https://rust.test/"), tab("Inbox", mail), tab("Drafts", mail)];
+        assert_eq!(find_tab("Drafts", mail, &open), Some(2));
+        assert_eq!(find_tab("inbox", mail, &open), Some(1));
+        assert_eq!(find_tab("https://mail", mail, &open), Some(1));
+        // Only the history knows this title.
+        assert_eq!(find_tab("Sent", mail, &open), Some(1));
+        assert_eq!(find_tab("Rust", "https://other.test/", &open), None);
+    }
 
     struct Folder(PathBuf);
 
