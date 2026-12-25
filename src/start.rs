@@ -39,9 +39,14 @@ pub fn script(bookmarks: &[Bookmark], engine: SearchEngine, private: bool) -> St
     format!(
         "if (location.href === {address}) {{
           document.getElementById('bookmarks').innerHTML = {items};
-          document.getElementById('search').action = {action};
           document.getElementById('query').name = {parameter};
           document.getElementById('private').hidden = {};
+          const search = document.getElementById('search');
+          search.action = {action};
+          const {{ waiting }} = search.dataset;
+          search.dataset.ready = '';
+          delete search.dataset.waiting;
+          if (waiting !== undefined) search.requestSubmit();
         }}",
         !private
     )

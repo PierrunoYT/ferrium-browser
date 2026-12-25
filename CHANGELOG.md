@@ -17,7 +17,7 @@ Notable changes to Ferrium are listed here. The format follows
 - Tabs that play sound show a speaker. Clicking it mutes the tab, as does Ctrl+M (⌃M on macOS) for the tab you
   are on.
 - Private windows. Ctrl+Shift+N (⇧⌘N on macOS) or a button in the settings opens one. When you close it,
-  Ferrium forgets its pages, cookies and logins. Bookmarks, downloads and changes to ad blocking stay.
+  Ferrium forgets its pages, cookies and logins. Bookmarks, downloads and changed settings stay.
 
 ### Fixed
 
@@ -27,7 +27,8 @@ Notable changes to Ferrium are listed here. The format follows
 - Tabs keep their width when the title of the page is short.
 - When you start to type just as the toolbar appears, the first letter no longer gets lost.
 - On macOS and Linux, the ad blocker hides the empty places of ads on the first page of a new tab, too, and no
-  longer hides them on a site where you allow ads because the page before was on another site.
+  longer hides them on a site where you allow ads because the page before was on another site. Right after
+  Ferrium starts, a page can still load before the filter lists are ready.
 
 ## [0.2.0] - 2026-12-24
 

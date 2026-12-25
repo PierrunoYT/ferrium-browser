@@ -55,9 +55,10 @@
 </style>
 {logo}
 <h1>Ferrium</h1>
-<form id="search" action="https://duckduckgo.com/" role="search">
-  <input id="query" name="q" aria-label="Search the web" placeholder="Search the web" autocomplete="off" required>
+<!-- Ferrium adds the search engine after the page has loaded. A search before that waits for it. -->
+<form id="search" role="search" onsubmit="if (!('ready' in this.dataset)) { this.dataset.waiting = ''; return false; }">
+  <input id="query" aria-label="Search the web" placeholder="Search the web" autocomplete="off" required>
 </form>
-<p id="private" hidden>This window is private. When you close it, Ferrium forgets its pages, cookies and logins. Bookmarks, downloads and changes to ad blocking stay. Websites and your network still see your visits.</p>
+<p id="private" hidden>This window is private. When you close it, Ferrium forgets its pages, cookies and logins. Bookmarks, downloads and changed settings stay. Websites and your network still see your visits.</p>
 <ul id="bookmarks" aria-label="Bookmarks"></ul>
 </html>
