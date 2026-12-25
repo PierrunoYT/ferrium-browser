@@ -21,6 +21,14 @@ Notable changes to Ferrium are listed here. The format follows
 - On macOS and Linux, the toolbar comes back after it crashed.
 - On macOS, ⌘= zooms in without Shift, as in other browsers.
 - On Windows, a page keeps its size when you follow a link.
+- Addresses with a user name, such as `http://localhost:x@example.com`, can no longer hide the "Not secure" label or
+  the site they belong to. The address bar leaves the user name out.
+- When a page goes fullscreen on Windows and Linux, Ferrium tells which site it is for a moment, so that it cannot
+  pose as another one.
+- An empty page that a website opens shows `about:blank` in the address bar, so that it does not look like a new tab.
+- On Linux, other users of the computer cannot read your history, bookmarks and open tabs.
+- A page that changes its title all the time no longer slows Ferrium down.
+- Importing bookmarks leaves out files on servers, to which Windows could send your login.
 - With wide fonts, as on many Linux systems, the button that closes the bookmarks and settings no longer moves to a
   line of its own.
 

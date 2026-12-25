@@ -62,6 +62,12 @@ const PICKER: &str = include_str!("picker.js");
 const PICKER_CHECK: Duration = Duration::from_millis(200);
 /// Height of the tab strip and toolbar in logical pixels; must match `#strip` and `#bar` in `shell.html`.
 const SHELL_HEIGHT: f64 = 82.0;
+/// How long new titles wait, so that a page that changes its title all the time cannot keep Ferrium busy.
+const TITLE_REST: Duration = Duration::from_millis(100);
+const MAX_TITLE: usize = 300;
+/// How long to tell which site has gone fullscreen, and the height of that note in logical pixels.
+const FULLSCREEN_NOTE: Duration = Duration::from_secs(4);
+const FULLSCREEN_NOTE_HEIGHT: f64 = 44.0;
 /// How often to look for settings that another window has changed, besides when the user comes back to this one.
 const SETTINGS_CHECK: Duration = Duration::from_secs(60 * 60);
 /// How long the window has to rest before its size and place are saved.
@@ -347,6 +353,8 @@ struct Tab {
     /// `None` for a restored tab that was not selected yet. The active tab always has one.
     page: Option<Page>,
     title: String,
+    /// Whether the title is not in the toolbar and in the history yet.
+    title_changed: bool,
     /// The address of the page, or `START`. After a crash, the webview no longer knows it.
     url: String,
     /// The address the user asked for, shown until the page replaces the previous one. It goes as soon
@@ -374,7 +382,9 @@ struct ClosedTab {
 struct ShellState<'a> {
     tabs: Vec<ShellTab<'a>>,
     active: TabId,
-    url: &'a str,
+    url: Cow<'a, str>,
+    /// Whether the page came over plain HTTP.
+    insecure: bool,
     can_go_back: bool,
     can_go_forward: bool,
     /// `None` if the page cannot be a bookmark.
@@ -489,6 +499,7 @@ impl TabFactory {
             id,
             page: Some(self.build_page(id, url, opener)?),
             title: String::new(),
+            title_changed: false,
             url: String::new(),
             pending: url.filter(|url| *url != START).map(Into::into),
             visited: String::new(),
@@ -508,6 +519,7 @@ impl TabFactory {
             id: self.new_id(),
             page: None,
             title: tab.title.clone(),
+            title_changed: false,
             url: if pending.is_none() { START.to_owned() } else { String::new() },
             pending,
             visited: String::new(),
@@ -644,6 +656,8 @@ struct App {
     placement: Placement,
     /// When to save the placement, after the window has moved or changed its size.
     placement_due: Option<Instant>,
+    /// When to show the titles that have changed.
+    titles_due: Option<Instant>,
     bookmarks: Bookmarks,
     history: History,
     settings: SettingsFile,
@@ -665,6 +679,8 @@ struct App {
     fullscreen: bool,
     /// Whether the active page, such as a video, is in fullscreen.
     page_fullscreen: bool,
+    /// When to hide the note that tells which site is in fullscreen.
+    fullscreen_note: Option<Instant>,
     /// The addresses to open in a new process after WebView2 crashed.
     #[cfg(windows)]
     reopen: Option<Vec<String>>,
@@ -676,6 +692,10 @@ impl App {
     fn new(event_loop: &EventLoop<UserEvent>) -> Result<Self, Box<dyn std::error::Error>> {
         let (private, arguments) = arguments();
         let folder = platform::profile_dir().ok_or("the folder for the browser profile is unknown")?;
+        #[cfg(target_os = "linux")]
+        if let Err(error) = platform::keep_from_others(&folder) {
+            eprintln!("ferrium: other users may read the browser profile: {error}");
+        }
         let blocker = Rc::new(Blocker::open(&folder));
         let session = if private { Ok(None) } else { SessionFile::open(&folder) };
         let session = session.unwrap_or_else(|error| {
@@ -754,6 +774,7 @@ impl App {
             placement_file,
             placement,
             placement_due: None,
+            titles_due: None,
             history: History::open(&folder),
             settings: SettingsFile::open(&folder),
             zoom_levels: ZoomLevels::open(&folder, private),
@@ -781,6 +802,7 @@ impl App {
             active: 0,
             fullscreen: false,
             page_fullscreen: false,
+            fullscreen_note: None,
             #[cfg(windows)]
             reopen: None,
             shell_focused,
@@ -1313,6 +1335,24 @@ impl App {
             Some(due) => next = next.min(due),
             None => {}
         }
+        match self.titles_due {
+            Some(due) if due <= Instant::now() => {
+                if let Err(error) = self.show_titles() {
+                    eprintln!("ferrium: {error}");
+                }
+            }
+            Some(due) => next = next.min(due),
+            None => {}
+        }
+        match self.fullscreen_note {
+            Some(due) if due <= Instant::now() => {
+                if let Err(error) = self.note_fullscreen(None).and_then(|()| self.apply_fullscreen()) {
+                    eprintln!("ferrium: {error}");
+                }
+            }
+            Some(due) => next = next.min(due),
+            None => {}
+        }
         if self.checks_version() {
             let (next_check, checked) = self.latest.update();
             next = next.min(next_check);
@@ -1328,6 +1368,18 @@ impl App {
                 next
             }
         }
+    }
+
+    fn show_titles(&mut self) -> wry::Result<()> {
+        self.titles_due = None;
+        for index in 0..self.tabs.len() {
+            // Sites that change the page without loading a new one give it a new title. Those that only keep the
+            // address up to date, such as maps, would flood the history.
+            if std::mem::take(&mut self.tabs[index].title_changed) && !self.tabs[index].loading {
+                self.record_visit(index, false);
+            }
+        }
+        self.render()
     }
 
     /// Takes over the settings that another window has changed.
@@ -1489,13 +1541,10 @@ impl App {
             }
             UserEvent::Title(id, title) => {
                 if let Some(index) = self.position(id) {
-                    self.tabs[index].title = title;
-                    // Sites that change the page without loading a new one give it a new title. Those that
-                    // only keep the address up to date, such as maps, would flood the history.
-                    if !self.tabs[index].loading {
-                        self.record_visit(index, false);
-                    }
-                    self.render()?;
+                    let tab = &mut self.tabs[index];
+                    tab.title = title.chars().take(MAX_TITLE).collect();
+                    tab.title_changed = true;
+                    self.titles_due.get_or_insert_with(|| Instant::now() + TITLE_REST);
                 }
             }
             UserEvent::Loading(id, loading) => {
@@ -1602,6 +1651,7 @@ impl App {
             UserEvent::Fullscreen(id, fullscreen) => {
                 if self.tabs[self.active].id == id {
                     self.page_fullscreen = fullscreen;
+                    self.note_fullscreen(fullscreen.then_some(id))?;
                     self.apply_fullscreen()?;
                 }
             }
@@ -2045,7 +2095,19 @@ impl App {
         }
         self.fullscreen = false;
         self.page_fullscreen = false;
+        self.note_fullscreen(None)?;
         self.apply_fullscreen()
+    }
+
+    /// Tells which site has gone fullscreen, as it could draw a toolbar of its own with another address. Without
+    /// a tab, the note goes.
+    fn note_fullscreen(&mut self, tab: Option<TabId>) -> wry::Result<()> {
+        let tab = tab.and_then(|id| self.position(id)).map(|index| &self.tabs[index]);
+        let page = tab.and_then(|tab| url::Url::parse(&tab.url).ok());
+        let site = tab.map(|_| page.as_ref().and_then(|page| page.host_str()).unwrap_or("This page"));
+        self.call_shell("noteFullscreen", &site)?;
+        self.fullscreen_note = tab.map(|_| Instant::now() + FULLSCREEN_NOTE);
+        Ok(())
     }
 
     fn layout(&self) -> wry::Result<()> {
@@ -2055,7 +2117,10 @@ impl App {
         }
         let page = self.tabs[self.active].webview();
         // Without a height, the toolbar fills the window.
-        let height = self.panel.is_none().then_some(SHELL_HEIGHT + self.suggestions_height);
+        let height = match self.fullscreen_note {
+            Some(_) => Some(FULLSCREEN_NOTE_HEIGHT),
+            None => self.panel.is_none().then_some(SHELL_HEIGHT + self.suggestions_height),
+        };
         platform::layout(window, shell, page, self.shell_visible(), height)
     }
 
@@ -2064,8 +2129,8 @@ impl App {
         let fullscreen = self.is_fullscreen();
         if window.fullscreen().is_some() != fullscreen {
             window.set_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)));
-            shell.set_visible(self.shell_visible())?;
         }
+        shell.set_visible(self.shell_visible() || self.fullscreen_note.is_some())?;
         self.layout()
     }
 
@@ -2093,7 +2158,8 @@ impl App {
                 .collect(),
             active: tab.id,
             // The start page leaves the address bar empty.
-            url: Some(tab.address()).filter(|url| *url != START).unwrap_or_default(),
+            url: address::without_password(Some(tab.address()).filter(|url| *url != START).unwrap_or_default()),
+            insecure: address::is_insecure(tab.address()),
             can_go_back: tab.webview().can_go_back()?,
             can_go_forward: tab.webview().can_go_forward()?,
             bookmarked: tab.lasting_url().map(|url| self.bookmarks.contains(&url)),

@@ -71,8 +71,14 @@ impl Bookmarks {
             let before = list.len();
             let mut known: HashSet<String> = list.iter().map(|bookmark| bookmark.url.clone()).collect();
             for Bookmark { title, url } in bookmarks {
-                // Other browsers also keep scripts and pages of their own as bookmarks.
-                let url = Url::parse(&url).ok().filter(|url| matches!(url.scheme(), "http" | "https" | "file"));
+                // Other browsers also keep scripts and pages of their own as bookmarks. Windows would log in to
+                // the server of a file.
+                let is_usable = |url: &Url| match url.scheme() {
+                    "http" | "https" => true,
+                    "file" => url.host().is_none(),
+                    _ => false,
+                };
+                let url = Url::parse(&url).ok().filter(is_usable);
                 let Some(url) = url.map(|url| without_password(url.as_str()).into_owned()) else { continue };
                 usable += 1;
                 if known.insert(url.clone()) {
@@ -162,6 +168,7 @@ mod tests {
             new("Login", "https://user:secret@a.test/"),
             new("Script", "javascript:alert(1)"),
             new("Settings", "chrome://settings"),
+            new("Server", "file://server/share/page.html"),
             new("Broken", "no address"),
         ];
         assert_eq!(bookmarks.import(file).unwrap(), (5, 2));

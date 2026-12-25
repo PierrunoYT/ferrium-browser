@@ -109,6 +109,12 @@
   #star[aria-pressed=true] { color: var(--accent); }
   #star[aria-pressed=true] svg { fill: currentColor; }
 
+  /* While this is shown, only its height is left of the toolbar. */
+  #fullscreen {
+    position: fixed; inset: 0; z-index: 1; height: 44px; line-height: 44px; text-align: center; font-size: 14px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: var(--bar);
+  }
+
   /* Ferrium makes the toolbar higher while these are shown. */
   #suggestions { margin: 0; padding: 4px 0 8px; list-style: none; box-shadow: inset 0 -1px var(--field); }
   #suggestions li { display: flex; gap: 12px; align-items: baseline; height: 34px; padding: 0 22px 0 130px; line-height: 34px; }
@@ -174,6 +180,7 @@
   #lists-added span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>
 
+<div id="fullscreen" role="status" hidden></div>
 <div id="strip">
   <div id="tabs" role="tablist" aria-label="Tabs"></div>
   <button id="new" aria-label="New tab"><svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg></button>
@@ -282,7 +289,7 @@
   // The place of the active tab.
   let shownPlace;
 
-  const shownUrl = () => state.url === "about:blank" ? "" : state.url;
+  const shownUrl = () => state.url;
   const showUrl = () => { address.value = shownUrl(); };
 
   function createTab(id) {
@@ -406,7 +413,7 @@
       loading ? "m4 4 8 8M12 4l-8 8" : "M13 8a5 5 0 1 1-1.500-3.500L13 6m0-3v3h-3");
     $("back").disabled = !next.can_go_back;
     $("forward").disabled = !next.can_go_forward;
-    $("insecure").hidden = !/^http:\/\/(?!(localhost|127\.0\.0\.1|\[::1\])([:/]|$))/.test(next.url);
+    $("insecure").hidden = !next.insecure;
 
     const star = $("star");
     star.hidden = next.bookmarked === null;
@@ -689,6 +696,11 @@
   window.focusAddress = () => { address.focus(); address.select(); };
   // Selecting what a quick user has typed already would make the next key replace it.
   window.startTyping = () => { if (address.value === shownUrl()) window.focusAddress(); };
+
+  window.noteFullscreen = site => {
+    $("fullscreen").hidden = site === null;
+    $("fullscreen").textContent = `${site} is in fullscreen. Press Esc to leave.`;
+  };
 
   let noticeTimer;
   window.notify = text => {

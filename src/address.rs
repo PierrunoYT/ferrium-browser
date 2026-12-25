@@ -60,6 +60,18 @@ pub fn without_password(url: &str) -> Cow<'_, str> {
     }
 }
 
+/// Whether others in the network could read and change this page.
+pub fn is_insecure(url: &str) -> bool {
+    let Ok(url) = Url::parse(url) else { return false };
+    let is_local = match url.host() {
+        Some(Host::Domain(domain)) => domain == "localhost" || domain.ends_with(".localhost"),
+        Some(Host::Ipv4(address)) => address.is_loopback(),
+        Some(Host::Ipv6(address)) => address.is_loopback(),
+        None => true,
+    };
+    url.scheme() == "http" && !is_local
+}
+
 /// Whether both addresses belong to the same site. Files and `data:` pages never do.
 #[cfg(any(not(windows), test))]
 pub fn same_origin(a: &str, b: &str) -> bool {
@@ -124,7 +136,7 @@ fn search(input: &str, engine: SearchEngine) -> Url {
 
 #[cfg(test)]
 mod tests {
-    use super::{SearchEngine, escape_strictly, resolve, same_origin};
+    use super::{SearchEngine, escape_strictly, is_insecure, resolve, same_origin};
 
     #[track_caller]
     fn check(input: &str, expected: &str) {
@@ -200,6 +212,16 @@ mod tests {
         check("me@example.com", "https://duckduckgo.com/?q=me%40example.com");
         check("etc...", "https://duckduckgo.com/?q=etc...");
         check("javascript:alert(1)", "https://duckduckgo.com/?q=javascript%3Aalert%281%29");
+    }
+
+    #[test]
+    fn sees_through_names_that_look_local() {
+        for url in ["http://a.test/", "http://localhost:x@a.test/", "http://localhost.a.test/", "http://10.0.0.1/"] {
+            assert!(is_insecure(url), "{url}");
+        }
+        for url in ["https://a.test/", "http://localhost:3000/", "http://127.0.0.1/", "http://[::1]/", "about:blank", ""] {
+            assert!(!is_insecure(url), "{url}");
+        }
     }
 
     #[test]

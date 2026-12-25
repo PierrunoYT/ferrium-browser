@@ -11,7 +11,7 @@ use std::{
     ffi::CString,
     fs::{self, DirBuilder, File},
     io,
-    os::unix::fs::DirBuilderExt,
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{self, Command},
     ptr::{self, NonNull},
@@ -119,6 +119,12 @@ pub fn data_dir() -> Option<PathBuf> {
     let base = env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|path| path.is_absolute());
     let base = base.or_else(|| Some(env::home_dir()?.join(".local/share")))?;
     Some(base.join("ferrium"))
+}
+
+/// Makes the folder if it is missing, and lets no other user of the computer look into it.
+pub fn keep_from_others(folder: &Path) -> io::Result<()> {
+    fs::create_dir_all(folder)?;
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o700))
 }
 
 /// Where the websites in a private window keep their data. It is deleted when this is dropped.
@@ -438,7 +444,7 @@ pub fn layout(
     let window_height = window.inner_size().to_logical::<f64>(window.scale_factor()).height;
     let shell_height = shell_height.map(|height| height.min(window_height));
     if let Some(container) = shell.webview().parent() {
-        container.set_visible(shell_visible);
+        container.set_visible(shell_visible || shell_height.is_some_and(|height| height < SHELL_HEIGHT));
         container.set_valign(if shell_height.is_some() { gtk::Align::Start } else { gtk::Align::Fill });
         container.set_size_request(-1, shell_height.unwrap_or(SHELL_HEIGHT).round() as i32);
     }
