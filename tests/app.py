@@ -525,6 +525,18 @@ def test_shows_the_notice_for_links_and_redirects():
     wait_title("start")
 
 
+def test_shows_an_error_for_a_missing_server():
+    app.go(url("a", "before"))
+    wait_title("before")
+    # Nobody listens at this port.
+    app.go(f"http://b.{DOMAIN}:{PORT + 1}/missing")
+    wait_title(f"b.{DOMAIN}")
+    time.sleep(1)
+    check("missing" not in saved("history.jsonl"), "the history has a page that did not open")
+    app.press("back")
+    wait_title("before")
+
+
 def test_opens_a_blocked_page_with_the_shield():
     app.go(url("bad", "trusted"))
     wait_title("Page blocked")

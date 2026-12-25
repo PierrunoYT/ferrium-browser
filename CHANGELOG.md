@@ -18,6 +18,7 @@ Notable changes to Ferrium are listed here. The format follows
 ### Fixed
 
 - On Linux, a page that crashes shows an error, and reloading brings it back. Before, it stayed empty.
+- On Linux, a page that cannot be opened shows the name of its site and the reason, and so does its tab.
 - On macOS and Linux, the toolbar comes back after it crashed.
 - On macOS, ⌘= zooms in without Shift, as in other browsers.
 - On Windows, a page keeps its size when you follow a link.

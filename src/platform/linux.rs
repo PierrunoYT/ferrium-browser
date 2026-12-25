@@ -32,6 +32,7 @@ use tao::{
 };
 use webkit2gtk::{
     BackForwardListExt, FindControllerExt, FindOptions, GeolocationPermissionRequest, LoadEvent, NavigationPolicyDecision,
+    NetworkError, PluginError, PolicyError,
     NavigationPolicyDecisionExt, NavigationType, NotificationPermissionRequest, PermissionRequest,
     PermissionRequestExt, PolicyDecision, PolicyDecisionExt, PolicyDecisionType, ResponsePolicyDecision, ResponsePolicyDecisionExt,
     URIRequestExt, URIResponseExt, UserContentInjectedFrames, UserContentManager, UserContentManagerExt,
@@ -537,19 +538,21 @@ pub fn attach_tab(
         }
     });
     let events = proxy.clone();
-    webview.connect_load_failed(move |_, _, url, _| {
+    webview.connect_load_failed(move |webview, _, url, error| {
         let _ = events.send_event(UserEvent::Failed(id, url.to_owned()));
-        // WebKitGTK shows the error.
-        false
+        // Pages also "fail" when the user stops them or when they turn into a download.
+        if error.matches(NetworkError::Cancelled) || !is_failure(error) {
+            return false;
+        }
+        show_page_error(webview, url, error.message());
+        true
     });
     let events = proxy.clone();
     webview.connect_web_process_terminated(move |webview, _| {
         // Keeps the address, so that reloading tries it again.
         let Some(url) = webview.uri() else { return };
         let _ = events.send_event(UserEvent::Failed(id, url.to_string()));
-        let page = url::Url::parse(&url).ok();
-        let host = page.as_ref().and_then(|page| page.host_str()).unwrap_or_default();
-        webview.load_alternate_html(&error_page(host, "The page crashed."), &url, Some(&url));
+        show_page_error(webview, &url, "The page crashed.");
     });
     if let Some(history) = webview.back_forward_list() {
         let changed = sender(UserEvent::Changed);
@@ -679,6 +682,18 @@ pub fn attach_tab(
         ask_permission(webview, request, host.borrow().as_deref())
     });
     Ok(Hooks { id, content })
+}
+
+/// Whether the page is broken, rather than something that WebKitGTK does not show as a page.
+fn is_failure(error: &glib::Error) -> bool {
+    error.kind::<PolicyError>().is_none() && error.kind::<PluginError>().is_none()
+}
+
+/// Keeps the address, so that reloading tries it again.
+fn show_page_error(webview: &webkit2gtk::WebView, url: &str, reason: &str) {
+    let page = url::Url::parse(url).ok();
+    let host = page.as_ref().and_then(|page| page.host_str()).unwrap_or(url);
+    webview.load_alternate_html(&error_page(host, reason), url, Some(url));
 }
 
 /// Follows a link without the parameters that only serve tracking. If the link may be in a frame, it stays as
