@@ -46,7 +46,7 @@ Ferrium is one of the open-source desktop apps from [Pierruno](https://pierruno.
 - **History.** Ferrium keeps the pages you visit, on your computer only, and suggests them while you type an
   address. You can search the history, remove single pages or clear it.
 - **Private windows.** When you close one, Ferrium forgets its pages, cookies and logins. Bookmarks, downloads
-  and changes to ad blocking stay. Websites and your network still see your visits.
+  and changed settings stay. Websites and your network still see your visits.
 - **Ad blocking.** Ferrium blocks ads, trackers and known malicious sites with the filter lists and scripts of
   [uBlock Origin](https://github.com/gorhill/uBlock). The shield in the address bar allows them on a site, and
   the target next to it hides whatever you click. You can add your own rules and more lists.
@@ -169,7 +169,9 @@ Uninstalling Ferrium keeps them. To erase them, close Ferrium and delete them.
 | Linux | `$XDG_DATA_HOME/ferrium`, or `~/.local/share/ferrium` if `XDG_DATA_HOME` is not set |
 
 What websites save in a private window does not go there. On Linux, it is in memory, in a folder in `/dev/shm`
-that Ferrium deletes when the window closes, or at the next start if the window could not close properly.
+that Ferrium deletes when the window closes, or at the next start if the window could not close properly. If
+memory runs low, Linux may move parts of it to the swap space on the disk. Without such a folder in memory,
+private windows do not open.
 
 Searches use DuckDuckGo, unless you choose another search engine. The start page contacts nobody until you search. On Windows, SmartScreen, a Microsoft service, checks
 sites and downloads for known threats. While ad blocking is on, Ferrium checks for new filter lists every day,

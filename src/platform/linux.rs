@@ -131,15 +131,24 @@ pub struct PrivateData {
 impl PrivateData {
     /// Fails if there is no folder in memory, as deleted files can often be restored from a disk.
     pub fn new() -> io::Result<Self> {
-        let create = |parent: PathBuf| {
-            let folder = parent.join(format!("{PRIVATE_DATA}{}", process::id()));
-            DirBuilder::new().mode(0o700).create(&folder)?;
-            let lock = File::open(&folder)?;
-            lock.try_lock()?;
-            Ok::<_, io::Error>(Self { folder, _lock: lock })
-        };
         let missing = || io::Error::other("There is no folder in memory for private data.");
-        folders_in_memory().find_map(|parent| create(parent).ok()).ok_or_else(missing)
+        folders_in_memory().find_map(|parent| Self::create(&parent).ok()).ok_or_else(missing)
+    }
+
+    fn create(parent: &Path) -> io::Result<Self> {
+        let folder = parent.join(format!("{PRIVATE_DATA}{}", process::id()));
+        loop {
+            DirBuilder::new().mode(0o700).create(&folder)?;
+            // Another Ferrium that starts right now may take the folder for a left one and delete it.
+            let lock = match File::open(&folder) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                lock => lock?,
+            };
+            lock.lock()?;
+            if folder.exists() {
+                return Ok(Self { folder, _lock: lock });
+            }
+        }
     }
 
     pub fn folder(&self) -> &Path {
@@ -162,18 +171,37 @@ impl Drop for PrivateData {
 }
 
 fn folders_in_memory() -> impl Iterator<Item = PathBuf> {
-    [Some("/dev/shm".into()), env::var_os("XDG_RUNTIME_DIR")].into_iter().flatten().map(PathBuf::from)
+    let folders = [Some("/dev/shm".into()), env::var_os("XDG_RUNTIME_DIR")];
+    folders.into_iter().flatten().map(PathBuf::from).filter(|folder| is_in_memory(folder))
+}
+
+/// Some systems, such as containers, have these folders on a disk.
+fn is_in_memory(folder: &Path) -> bool {
+    let kind = gio::FILE_ATTRIBUTE_FILESYSTEM_TYPE;
+    gio::File::for_path(folder)
+        .query_filesystem_info(kind, gio::Cancellable::NONE)
+        .is_ok_and(|info| info.attribute_string(kind).is_some_and(|kind| kind == "tmpfs" || kind == "ramfs"))
+}
+
+/// Whether `PrivateData` gives folders such names.
+fn is_private_data(name: &str) -> bool {
+    name.strip_prefix(PRIVATE_DATA)
+        .is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 /// Deletes what private windows left behind that did not close properly.
 pub fn delete_left_private_data() {
     let entries = folders_in_memory().filter_map(|folder| fs::read_dir(folder).ok()).flatten();
     for entry in entries.flatten() {
-        let is_private = entry.file_name().to_string_lossy().starts_with(PRIVATE_DATA);
-        // Links count as neither. The folders of other users cannot be deleted.
-        if is_private
-            && entry.file_type().is_ok_and(|kind| kind.is_dir())
-            && File::open(entry.path()).is_ok_and(|folder| folder.try_lock().is_ok())
+        // Links are not folders here. The folders of other users cannot be deleted.
+        if !is_private_data(&entry.file_name().to_string_lossy())
+            || !entry.file_type().is_ok_and(|kind| kind.is_dir())
+        {
+            continue;
+        }
+        // Stays locked until the folder is gone.
+        if let Ok(folder) = File::open(entry.path())
+            && folder.try_lock().is_ok()
         {
             let _ = fs::remove_dir_all(entry.path());
         }
@@ -763,4 +791,17 @@ pub fn set_muted(tab: &WebView, muted: bool) -> wry::Result<()> {
 pub fn stop(tab: &WebView) -> wry::Result<()> {
     tab.webview().stop_loading();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deletes_only_its_own_folders() {
+        assert!(is_private_data(&format!("{PRIVATE_DATA}{}", process::id())));
+        for name in ["ferrium-private-", "ferrium-private-backup", "ferrium-private-1-old", "other-1"] {
+            assert!(!is_private_data(name), "{name}");
+        }
+    }
 }
