@@ -50,7 +50,7 @@ use super::{
     },
     shortcuts::{Key, Modifiers, shortcut},
 };
-use crate::{FindQuery, SHELL_HEIGHT, TabId, UserEvent, blocker::Blocker, engine};
+use crate::{FindQuery, SHELL_HEIGHT, TabId, UserEvent, blocker::Blocker, engine, profile::free_name};
 
 pub const START_HINT: &str = "It needs WebKitGTK 4.1 and user namespaces. See the README.";
 const ICON: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/icon.rgba"));
@@ -333,20 +333,16 @@ pub fn choose_download_path(path: &mut PathBuf) {
     if glib::user_special_dir(UserDirectory::Downloads).is_some() {
         return;
     }
-    let Some(folder) = env::home_dir().map(|home| home.join("Downloads")) else { return };
-    let Some(name) = path.file_name().map(PathBuf::from) else { return };
-    if fs::create_dir_all(&folder).is_err() {
-        return;
+    let Some(folder) = downloads_dir() else { return };
+    let Some(name) = path.file_name() else { return };
+    if fs::create_dir_all(&folder).is_ok() {
+        *path = free_name(&folder.join(name));
     }
-    *path = folder.join(&name);
-    let stem = name.file_stem().unwrap_or_default().to_string_lossy();
-    let extension = name.extension().map(|e| format!(".{}", e.to_string_lossy()));
-    let extension = extension.unwrap_or_default();
-    let mut counter = 1;
-    while path.exists() {
-        path.set_file_name(format!("{stem} ({counter}){extension}"));
-        counter += 1;
-    }
+}
+
+pub fn downloads_dir() -> Option<PathBuf> {
+    glib::user_special_dir(UserDirectory::Downloads)
+        .or_else(|| env::home_dir().map(|home| home.join("Downloads")))
 }
 
 /// The address of the page that opens a popup.

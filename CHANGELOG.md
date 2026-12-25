@@ -10,6 +10,7 @@ Notable changes to Ferrium are listed here. The format follows
 
 - Ferrium tells you when there is a new version. The button next to the menu leads to its page. Once a day, it
   asks GitHub for the number of the latest version; you can turn that off in the settings.
+- Bookmarks can be imported from other browsers, and exported for them, in the settings. Folders are not kept.
 
 ## [0.3.1] - 2026-12-25
 

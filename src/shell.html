@@ -145,6 +145,7 @@
   #more h2:not(:first-child) { margin-top: 24px; }
   #panel h2, #engines legend { margin: 12px 0 4px; padding: 0; font-size: 14px; font-weight: 600; }
   #blocker p, #engines p, #more p { margin: 0 0 8px; color: var(--muted); }
+  #more .row { display: flex; gap: 8px; }
   #panel label { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; border-radius: 8px; }
   #panel label:hover { background: var(--hover); }
   #panel label input { margin: 0; accent-color: var(--accent); }
@@ -212,6 +213,13 @@
     <h2>Private windows</h2>
     <p>Ferrium forgets their pages, cookies and logins when you close them. Bookmarks, downloads and changed settings stay.</p>
     <button id="openPrivate" class="text">New private window</button>
+    <h2>Bookmarks</h2>
+    <p>Other browsers can export their bookmarks to an HTML file, and import the one that Ferrium saves in your downloads. Folders are not kept.</p>
+    <div class="row">
+      <button id="import" class="text">Import bookmarks</button>
+      <button id="export" class="text">Export bookmarks</button>
+      <input id="file" type="file" accept=".html,.htm" hidden>
+    </div>
     <h2>Updates</h2>
     <p>This is Ferrium <span id="version"></span>. Once a day, it can ask GitHub for the number of the latest version. It installs nothing by itself.</p>
     <label><input id="checkVersion" type="checkbox">Tell me about new versions</label>
@@ -630,6 +638,26 @@
   $("openPrivate").onclick = () => send("newPrivateWindow");
   $("update").onclick = () => send("showNewVersion");
   $("checkVersion").onchange = event => send("checkVersion", event.target.checked);
+  $("export").onclick = () => send("exportBookmarks");
+  $("import").onclick = () => $("file").click();
+  $("file").onchange = async event => {
+    const [file] = event.target.files;
+    if (!file) return;
+    // Choosing the same file again has to count as a change.
+    event.target.value = "";
+    if (file.size > 20_000_000) return window.notify("This file is too large");
+    const bytes = await file.arrayBuffer();
+    let text;
+    try {
+      text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch {
+      // Very old browsers did not use Unicode.
+      text = new TextDecoder("windows-1252").decode(bytes);
+    }
+    const page = new DOMParser().parseFromString(text, "text/html");
+    const links = [...page.querySelectorAll("a[href]")];
+    send("importBookmarks", links.map(link => ({ title: link.textContent, url: link.getAttribute("href") })));
+  };
   $("new").onclick = () => send("newTab");
   $("back").onclick = () => send("back");
   $("forward").onclick = () => send("forward");

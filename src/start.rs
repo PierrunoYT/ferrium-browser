@@ -6,7 +6,10 @@
 
 use std::sync::LazyLock;
 
-use crate::{bookmarks::Bookmark, settings::SearchEngine};
+use crate::{
+    bookmarks::{Bookmark, escape},
+    settings::SearchEngine,
+};
 
 /// Stands for the start page wherever Ferrium keeps an address. No website can have it.
 pub const START: &str = "ferrium:start";
@@ -53,7 +56,6 @@ pub fn script(bookmarks: &[Bookmark], engine: SearchEngine, private: bool) -> St
 }
 
 fn items(bookmarks: &[Bookmark]) -> String {
-    let escape = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;");
     bookmarks
         .iter()
         // The engines do not let this page open files.

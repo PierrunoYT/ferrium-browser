@@ -5,13 +5,18 @@
 //! The bookmarks, kept in the browser profile.
 
 use std::{
+    collections::HashSet,
     fs, io,
     path::{Path, PathBuf},
 };
 
 use serde::{Deserialize, Serialize};
+use url::Url;
 
-use crate::profile::{lock, replace_file};
+use crate::{
+    address::without_password,
+    profile::{lock, replace_file},
+};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Bookmark {
@@ -51,6 +56,38 @@ impl Bookmarks {
         })
     }
 
+    /// Adds bookmarks from a file of another browser. Returns how many were new.
+    pub fn import(&mut self, bookmarks: Vec<Bookmark>) -> io::Result<usize> {
+        let mut added = 0;
+        self.change(|list| {
+            let before = list.len();
+            let mut known: HashSet<String> = list.iter().map(|bookmark| bookmark.url.clone()).collect();
+            for Bookmark { title, url } in bookmarks {
+                // Other browsers also keep scripts and pages of their own as bookmarks.
+                let url = Url::parse(&url).ok().filter(|url| matches!(url.scheme(), "http" | "https" | "file"));
+                let Some(url) = url.map(|url| without_password(url.as_str()).into_owned()) else { continue };
+                if known.insert(url.clone()) {
+                    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+                    list.push(Bookmark { title: if title.is_empty() { url.clone() } else { title }, url });
+                }
+            }
+            added = list.len() - before;
+        })?;
+        Ok(added)
+    }
+
+    /// The file with bookmarks that all browsers can import.
+    pub fn to_html(&self) -> String {
+        let mut html = "<!DOCTYPE NETSCAPE-Bookmark-file-1>\n\
+                        <META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=UTF-8\">\n\
+                        <TITLE>Bookmarks</TITLE>\n<H1>Bookmarks</H1>\n<DL><p>\n"
+            .to_owned();
+        for Bookmark { title, url } in &self.list {
+            html += &format!("    <DT><A HREF=\"{}\">{}</A>\n", escape(url), escape(title));
+        }
+        html + "</DL><p>\n"
+    }
+
     pub fn remove(&mut self, url: &str) -> io::Result<()> {
         self.change(|list| list.retain(|bookmark| bookmark.url != url))
     }
@@ -67,6 +104,11 @@ impl Bookmarks {
     }
 }
 
+/// Makes text safe to use in HTML.
+pub fn escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
 fn read(path: &Path) -> io::Result<Vec<Bookmark>> {
     match fs::read(path) {
         Ok(json) => Ok(serde_json::from_slice(&json)?),
@@ -81,6 +123,30 @@ mod tests {
 
     fn bookmark(name: &str) -> Bookmark {
         Bookmark { title: name.into(), url: format!("https://{name}.test/") }
+    }
+
+    #[test]
+    fn imports_each_page_once_and_exports_safe_html() {
+        let folder = std::env::temp_dir().join(format!("ferrium-import-{}", std::process::id()));
+        let mut bookmarks = Bookmarks::open(&folder);
+        bookmarks.add(bookmark("a")).unwrap();
+        let new = |title: &str, url: &str| Bookmark { title: title.into(), url: url.into() };
+        let file = vec![
+            new("Again", "https://a.test"),
+            new(" B <b>\n &  c ", "https://b.test/?x=\"1\"&y=2"),
+            new("", "http://c.test/"),
+            new("C", "http://c.test/"),
+            new("Login", "https://user:secret@a.test/"),
+            new("Script", "javascript:alert(1)"),
+            new("Settings", "chrome://settings"),
+            new("Broken", "no address"),
+        ];
+        assert_eq!(bookmarks.import(file).unwrap(), 2);
+        let titles: Vec<&str> = bookmarks.list().iter().map(|bookmark| &*bookmark.title).collect();
+        assert_eq!(titles, ["a", "B <b> & c", "http://c.test/"]);
+        let html = bookmarks.to_html();
+        assert!(html.contains("<A HREF=\"https://b.test/?x=%221%22&amp;y=2\">B &lt;b&gt; &amp; c</A>"), "{html}");
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

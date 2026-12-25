@@ -33,6 +33,7 @@ use windows::{
     Win32::Foundation::{E_INVALIDARG, HWND},
     Win32::UI::{
         Input::KeyboardAndMouse::*,
+        Shell::{FOLDERID_Downloads, KF_FLAG_DEFAULT, SHGetKnownFolderPath},
         WindowsAndMessaging::{
             DestroyWindow, GW_CHILD, GetTopWindow, GetWindow, MB_ICONERROR, MB_OK, MessageBoxW,
             SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
@@ -152,6 +153,11 @@ pub fn data_dir() -> Option<PathBuf> {
 
 /// WebView2 saves downloads itself.
 pub fn choose_download_path(_path: &mut PathBuf) {}
+
+pub fn downloads_dir() -> Option<PathBuf> {
+    let folder = unsafe { SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None) }.ok()?;
+    Some(take_pwstr(folder).into())
+}
 
 pub fn with_icon(
     builder: WindowBuilder,

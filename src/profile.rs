@@ -6,7 +6,7 @@
 
 use std::{
     fs::{self, File},
-    io,
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
@@ -48,6 +48,29 @@ pub fn replace_file(path: &Path, content: &[u8]) -> io::Result<()> {
     let new = with_suffix(path, ".new");
     fs::write(&new, content)?;
     fs::rename(new, path)
+}
+
+/// Adds a number to the name of the file if there is one with this name already.
+pub fn free_name(path: &Path) -> PathBuf {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let extension = path.extension().map(|extension| format!(".{}", extension.to_string_lossy()));
+    let extension = extension.unwrap_or_default();
+    let numbered = (1..).map(|number| path.with_file_name(format!("{stem} ({number}){extension}")));
+    let mut names = std::iter::once(path.to_owned()).chain(numbered);
+    names.find(|name| !name.exists()).expect("there is always another number")
+}
+
+/// Writes a file for the user without replacing another one. Returns its path, which may have a number.
+pub fn write_new(path: &Path, content: &[u8]) -> io::Result<PathBuf> {
+    loop {
+        let free = free_name(path);
+        match File::create_new(&free) {
+            Ok(mut file) => return file.write_all(content).map(|()| free),
+            // Somebody else was faster.
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && free.exists() => {}
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {

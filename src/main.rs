@@ -126,6 +126,10 @@ enum Command {
     /// Lets the user click an element of the page to hide it from now on, or stops that.
     PickElement,
     SetSearchEngine(SearchEngine),
+    /// Adds the bookmarks from a file of another browser.
+    ImportBookmarks(Vec<Bookmark>),
+    /// Saves the bookmarks in a file for other browsers.
+    ExportBookmarks,
     /// Whether to look for new versions of Ferrium.
     CheckVersion(bool),
     /// Opens the page with the latest version.
@@ -1103,6 +1107,38 @@ impl App {
         Ok(())
     }
 
+    fn import_bookmarks(&mut self, new: Vec<Bookmark>) -> wry::Result<()> {
+        let (found, mut added) = (new.len(), None);
+        self.change_bookmarks(|bookmarks| {
+            added = Some(bookmarks.import(new)?);
+            Ok(())
+        })?;
+        let Some(added) = added else { return Ok(()) };
+        self.call_shell("refreshPanel", &())?;
+        self.notify(&match (found, added) {
+            (0, _) => "This file has no bookmarks".to_owned(),
+            (_, 0) => "You already have these bookmarks".to_owned(),
+            (_, 1) => "Added 1 bookmark".to_owned(),
+            _ => format!("Added {added} bookmarks"),
+        })
+    }
+
+    fn export_bookmarks(&self) -> wry::Result<()> {
+        let save = |folder: std::path::PathBuf| {
+            std::fs::create_dir_all(&folder)?;
+            let file = profile::write_new(&folder.join("Ferrium bookmarks.html"), self.bookmarks.to_html().as_bytes())?;
+            Ok::<_, std::io::Error>(file.file_name().unwrap_or_default().to_string_lossy().into_owned())
+        };
+        let folder = platform::downloads_dir().ok_or_else(|| std::io::Error::other("there is no folder"));
+        match folder.and_then(save) {
+            Ok(name) => self.notify(&format!("Saved \"{name}\" in your downloads")),
+            Err(error) => {
+                eprintln!("ferrium: cannot export the bookmarks: {error}");
+                self.notify("Could not save the bookmarks")
+            }
+        }
+    }
+
     /// Lists the bookmarks and sets the search engine if the tab shows the start page.
     fn fill_start_page(&self, tab: &Tab) -> wry::Result<()> {
         match &tab.page {
@@ -1471,6 +1507,8 @@ impl App {
             }
             Command::PickElement => self.toggle_picker()?,
             Command::SetSearchEngine(engine) => self.set_search_engine(engine)?,
+            Command::ImportBookmarks(bookmarks) => self.import_bookmarks(bookmarks)?,
+            Command::ExportBookmarks => self.export_bookmarks()?,
             Command::CheckVersion(check) => {
                 if let Err(error) = self.settings.change(|settings| settings.check_version = check) {
                     eprintln!("ferrium: cannot save the settings: {error}");

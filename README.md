@@ -43,6 +43,7 @@ Ferrium is one of the open-source desktop apps from [Pierruno](https://pierruno.
   `/home/me/page.html` work too.
 - **Bookmarks.** The star in the address bar keeps a page. Your bookmarks are in a list that you can search,
   and those of websites are on the start page too.
+- **Moving in.** Import the bookmarks of your last browser, or export yours, in the settings.
 - **History.** Ferrium keeps the pages you visit, on your computer only, and suggests them while you type an
   address. You can search the history, remove single pages or clear it.
 - **Private windows.** When you close one, Ferrium forgets its pages, cookies and logins. Bookmarks, downloads

@@ -93,6 +93,10 @@ pub fn profile_dir() -> Option<PathBuf> {
 /// wry picks the Downloads folder.
 pub fn choose_download_path(_path: &mut PathBuf) {}
 
+pub fn downloads_dir() -> Option<PathBuf> {
+    Some(env::home_dir()?.join("Downloads"))
+}
+
 /// Windows have no icon on macOS.
 pub fn with_icon(
     builder: WindowBuilder,
