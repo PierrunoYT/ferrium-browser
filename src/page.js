@@ -175,8 +175,9 @@
       pause = Math.min(2000, Math.max(50, (performance.now() - start) * 9));
     }, pause);
   };
-  observer.observe(document, {
-    childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["class", "id", "style"],
-  });
+  const watched = { childList: true, subtree: true, characterData: true, attributes: true };
+  // Any attribute can matter to some rules.
+  if (!JSON.stringify(rules).includes('"matches-attr"')) watched.attributeFilter = ["class", "id", "style"];
+  observer.observe(document, watched);
   schedule();
 }
