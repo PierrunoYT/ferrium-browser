@@ -22,6 +22,7 @@ use adblock::{
     lists::{ParseOptions, RuleTypes},
     request::Request,
     resources::PermissionMask,
+    url_parser::parse_url,
 };
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -434,8 +435,9 @@ fn is_plain_selector(selector: &str) -> bool {
 fn site(page: &str) -> Option<String> {
     let url = Url::parse(page).ok().filter(|url| matches!(url.scheme(), "http" | "https"))?;
     let host = url.host_str()?;
-    // The rest of `www.com` would stand for every site that ends with `.com`.
-    let short = host.strip_prefix("www.").filter(|rest| rest.trim_end_matches('.').contains('.'));
+    // The rest of `www.com` or `www.co.uk` would stand for every site that ends with it.
+    let is_part = parse_url(url.as_str()).is_some_and(|url| url.domain() != host);
+    let short = host.strip_prefix("www.").filter(|_| is_part);
     Some(short.unwrap_or(host).to_owned())
 }
 
@@ -683,6 +685,10 @@ mod tests {
         blocker.remove_site("news.test").unwrap();
         blocker.allow("https://www.com/").unwrap();
         assert!(blocker.is_active_on("https://news.com/") && !blocker.is_active_on("https://www.com/"));
+        blocker.allow("https://www.co.uk/").unwrap();
+        assert!(blocker.is_active_on("https://news.co.uk/") && !blocker.is_active_on("https://www.co.uk/"));
+        blocker.allow("https://www.shop.co.uk/").unwrap();
+        assert!(!blocker.is_active_on("https://shop.co.uk/"));
         blocker.enable(false).unwrap();
         assert!(!Blocker::open(&folder).is_active_on("https://news.test/"));
         fs::remove_dir_all(folder).unwrap();
