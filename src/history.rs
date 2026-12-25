@@ -68,7 +68,19 @@ impl History {
         let url = without_password(url);
         let index = self.pages.iter().rposition(|page| page.url == *url);
         let visits = index.map_or(0, |index| self.pages.remove(index).visits).saturating_add(1);
-        self.add(VisitedPage { url: url.into(), title: title.to_owned(), time: now(), visits })
+        let mut page = VisitedPage { url: url.into(), title: title.to_owned(), time: now(), visits };
+        let saved = self.save_visit(&mut page);
+        self.pages.push(page);
+        saved
+    }
+
+    /// Counts on from the file, as another running Ferrium may have visited the page, too.
+    fn save_visit(&self, page: &mut VisitedPage) -> io::Result<()> {
+        let _lock = lock(&self.path)?;
+        let (saved, _) = read(&self.path)?;
+        let before = saved.iter().find(|saved| saved.url == page.url).map_or(0, |saved| saved.visits);
+        page.visits = before.saturating_add(1);
+        append(&self.path, page)
     }
 
     /// Corrects the title of a page that was visited just now.
@@ -82,19 +94,17 @@ impl History {
         let Some(index) = index else { return Ok(()) };
         let _lock = lock(&self.path)?;
         let page = self.pages.remove(index);
-        // Another running Ferrium may have removed the page, which must not come back.
+        // Another running Ferrium may have removed the page, which must not come back, or visited it since. The
+        // count tells visits in the same second apart.
         let (saved, _) = read(&self.path)?;
-        if !saved.iter().any(|saved| saved.url == page.url && saved.time == page.time) {
+        let is_last = |saved: &VisitedPage| {
+            (&saved.url, saved.time, saved.visits) == (&page.url, page.time, page.visits)
+        };
+        if !saved.iter().any(is_last) {
             return Ok(());
         }
         let page = VisitedPage { title: title.to_owned(), ..page };
         let saved = append(&self.path, &page);
-        self.pages.push(page);
-        saved
-    }
-
-    fn add(&mut self, page: VisitedPage) -> io::Result<()> {
-        let saved = lock(&self.path).and_then(|_lock| append(&self.path, &page));
         self.pages.push(page);
         saved
     }
@@ -233,6 +243,21 @@ mod tests {
         History::open(&folder.0).clear().unwrap();
         history.set_title("https://mail.test/", "Mail (2)").unwrap();
         assert!(History::open(&folder.0).pages.is_empty());
+    }
+
+    #[test]
+    fn counts_the_visits_of_all_windows() {
+        let folder = Folder::new("history-windows");
+        let mut one = History::open(&folder.0);
+        let mut two = History::open(&folder.0);
+        one.visit("https://a.test/", "One").unwrap();
+        two.visit("https://a.test/", "Two").unwrap();
+        // Belongs to the first visit, even within the same second.
+        one.set_title("https://a.test/", "Late").unwrap();
+        let saved = &History::open(&folder.0).pages[0];
+        assert_eq!((&*saved.title, saved.visits), ("Two", 2));
+        one.visit("https://a.test/", "One").unwrap();
+        assert_eq!(History::open(&folder.0).pages[0].visits, 3);
     }
 
     #[test]

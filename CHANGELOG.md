@@ -15,6 +15,12 @@ Notable changes to Ferrium are listed here. The format follows
   meantime, or twice.
 - Exported bookmarks include those that you added in another window.
 - Importing a file without usable bookmarks no longer says that you already have them.
+- In a private window, the button that deletes cookies and site data says that it only does so for this window.
+- On macOS, the list of downloads no longer mixes up which of several files from the same address has failed.
+- Suggestions in the address bar count the visits of all windows, and a page keeps the title of its last visit.
+- On Windows and Linux, a link from another program is no longer lost if Ferrium is busy and its request cannot be
+  deleted.
+- On macOS and Linux, the ad blocker keeps its rules if new filter lists have more exceptions than WebKit accepts.
 
 ## [0.5.0] - 2026-12-25
 
