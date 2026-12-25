@@ -31,10 +31,14 @@ pub fn send(profile: &Path, addresses: &[String]) -> io::Result<bool> {
     let lines: Vec<String> = addresses.iter().map(|address| address.replace(['\r', '\n'], " ")).collect();
     replace_file(&file, lines.join("\n").as_bytes())?;
     let end = Instant::now() + PATIENCE;
-    while file.exists() {
+    // Without an answer, the file may still be there.
+    while file.try_exists().unwrap_or(true) {
         if Instant::now() > end {
             // Whoever deletes the file opens the addresses.
-            return Ok(fs::remove_file(file).is_err());
+            return match fs::remove_file(file) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+                deleted => deleted.map(|()| false),
+            };
         }
         thread::sleep(Duration::from_millis(20));
     }
@@ -62,6 +66,31 @@ pub fn receive(profile: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(windows)]
+    fn addresses_that_nobody_can_take_are_not_lost() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let profile = std::env::temp_dir().join(format!("ferrium-handover-kept-{}", process::id()));
+        let file = folder(&profile).join(format!("{}.txt", process::id()));
+        let sender = thread::spawn({
+            let profile = profile.clone();
+            move || send(&profile, &["https://a.test/".to_owned()])
+        });
+        // Another program, such as a virus scanner, lets others only read the file.
+        let open = || fs::File::options().read(true).share_mode(1).open(&file).ok();
+        let scanner = loop {
+            if let Some(scanner) = open() {
+                break scanner;
+            }
+            thread::sleep(Duration::from_millis(1));
+        };
+        assert!(receive(&profile).is_empty());
+        assert!(sender.join().unwrap().is_err());
+        drop(scanner);
+        fs::remove_dir_all(profile).unwrap();
+    }
 
     #[test]
     fn either_the_sender_or_the_receiver_opens_the_addresses() {
