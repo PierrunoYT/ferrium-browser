@@ -32,19 +32,22 @@ use webview2_com::{
     take_pwstr,
 };
 use windows::{
-    Win32::Foundation::{E_INVALIDARG, HANDLE, HWND, POINT, WAIT_OBJECT_0},
+    Win32::Foundation::{E_INVALIDARG, HANDLE, HWND, LPARAM, LRESULT, POINT, WAIT_OBJECT_0, WPARAM},
     Win32::Storage::FileSystem::{
         FILE_NOTIFY_CHANGE_FILE_NAME, FindFirstChangeNotificationW, FindNextChangeNotification,
     },
     Win32::System::Threading::{INFINITE, WaitForSingleObject},
     Win32::UI::{
         Input::KeyboardAndMouse::*,
-        Shell::{FOLDERID_Downloads, KF_FLAG_DEFAULT, SHGetKnownFolderPath, ShellExecuteW},
+        Shell::{
+            DefSubclassProc, FOLDERID_Downloads, KF_FLAG_DEFAULT, SHGetKnownFolderPath, SetWindowSubclass,
+            ShellExecuteW,
+        },
         WindowsAndMessaging::{
             ASFW_ANY, AllowSetForegroundWindow, AppendMenuW, CreatePopupMenu, DestroyMenu, DestroyWindow,
             GW_CHILD, GetCursorPos, GetTopWindow, GetWindow, MB_ICONERROR, MB_OK, MF_GRAYED, MF_SEPARATOR,
             MF_STRING, MessageBoxW, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
-            TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
+            SC_KEYMENU, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_SYSCOMMAND,
         },
     },
     core::{BOOL, HSTRING, Interface, PWSTR, w},
@@ -306,11 +309,12 @@ pub struct Host {
 
 impl Host {
     pub fn new(
-        _window: &Window,
+        window: &Window,
         proxy: &EventLoopProxy<UserEvent>,
         shell_focused: &Rc<Cell<bool>>,
         private: bool,
     ) -> Result<Self, Box<dyn Error>> {
+        unsafe { SetWindowSubclass(HWND(window.hwnd() as _), Some(ignore_alt), 1, 0) }.ok()?;
         let private = if private {
             let folder = data_dir().ok_or("the folder for the browser profile is unknown")?;
             Some(PrivateProfile::new(&folder)?)
@@ -430,6 +434,23 @@ impl Host {
             )
         }
     }
+}
+
+/// Keeps Alt alone from opening the menu bar, which the window does not have. Windows would wait for the next key,
+/// and WebView2 with it, so that all pages stop. Alt and Space still opens the menu of the window.
+unsafe extern "system" fn ignore_alt(
+    window: HWND,
+    message: u32,
+    wide: WPARAM,
+    long: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    // Windows uses the last four bits itself.
+    if message == WM_SYSCOMMAND && wide.0 as u32 & 0xFFF0 == SC_KEYMENU && long.0 == 0 {
+        return LRESULT(0);
+    }
+    unsafe { DefSubclassProc(window, message, wide, long) }
 }
 
 /// Shows a menu and waits. Returns the index of what the user has chosen.

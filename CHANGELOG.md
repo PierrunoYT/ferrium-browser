@@ -21,6 +21,8 @@ Notable changes to Ferrium are listed here. The format follows
 - On Linux, a page that cannot be opened shows the name of its site and the reason, and so does its tab.
 - On macOS and Linux, the toolbar comes back after it crashed.
 - On macOS, ⌘= zooms in without Shift, as in other browsers.
+- On Windows, pages no longer stop until the next key press after you press Alt, or go back and forward quickly with
+  Alt and the arrow keys.
 - On Windows, a page keeps its size when you follow a link.
 - On Windows, the ad blocker also checks the first page of a tab that a link or popup opens. Before, blocked pages
   opened there, and the parts of an address that only serve tracking stayed. The site of a link that opens a new
