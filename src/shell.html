@@ -120,9 +120,11 @@
   /* Ferrium gives the toolbar the whole window while this is shown. */
   #panel { display: flex; flex-direction: column; align-items: center; height: calc(100vh - 82px); padding: 0 24px; }
   #panel > * { width: 100%; max-width: 800px; }
-  #panel header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 20px 0 12px; }
+  #panel header { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 20px 44px 12px 0; }
+  /* Stays in its corner when wide fonts leave no room for everything in one line. */
+  #close { position: absolute; top: 20px; right: 0; }
   #panel header div { flex: 1 0 auto; display: flex; gap: 4px; }
-  #panel header div button { width: auto; padding: 0 12px; color: var(--muted); font-size: 18px; font-weight: 600; }
+  #panel header div button { width: auto; padding: 0 12px; color: var(--muted); font-size: 16px; font-weight: 600; }
   #panel header div button[aria-pressed=true] { color: var(--text); }
   #clear, #enable { width: auto; padding: 0 12px; }
   #search {
@@ -140,6 +142,10 @@
   #items .open:hover { background: none; }
   #items .open span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #items .open span + span { color: var(--muted); font-size: 12px; }
+  #items input {
+    flex: 1; min-width: 0; height: 32px; margin: 8px 0; padding: 0 12px; border: 0; border-radius: 8px; outline: 2px solid var(--accent);
+    background: var(--field); color: inherit; font: inherit; -webkit-user-select: text; user-select: text;
+  }
   #empty { padding: 24px 12px; color: var(--muted); }
   #panel.scrolling { overflow-y: auto; }
   #panel.scrolling #items { flex: none; padding: 0; overflow: visible; }
@@ -518,8 +524,42 @@
       item.remove();
       if (next) next.focus(); else { $("search").focus(); showEmpty(); }
     };
-    item.append(open, remove);
+    item.append(open);
+    if (shownPanel === "bookmarks") {
+      const rename = document.createElement("button");
+      rename.title = rename.ariaLabel = "Rename";
+      rename.innerHTML = '<svg viewBox="0 0 16 16"><path d="M3 13l.7-3L11 2.700l2.300 2.300L6 12.300z"/></svg>';
+      rename.onclick = () => renameItem(open, title, url);
+      item.append(rename);
+    }
+    item.append(remove);
     return item;
+  }
+
+  // Shows a field for the title in place of the bookmark.
+  function renameItem(open, title, url) {
+    const field = document.createElement("input");
+    field.ariaLabel = "Title";
+    field.value = title;
+    field.spellcheck = false;
+    let done = false;
+    const finish = save => {
+      if (done) return;
+      done = true;
+      field.replaceWith(open);
+      if (save && field.value !== title) send("renameBookmark", { url, title: field.value });
+    };
+    field.onblur = () => finish(true);
+    field.onkeydown = event => {
+      if (event.key !== "Enter" && event.key !== "Escape") return;
+      // Escape would also close the bookmarks.
+      event.stopPropagation();
+      finish(event.key === "Enter");
+      open.focus();
+    };
+    open.replaceWith(field);
+    field.focus();
+    field.select();
   }
 
   function showEmpty() {

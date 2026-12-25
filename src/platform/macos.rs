@@ -954,6 +954,10 @@ define_class!(
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
         fn crashed(&self, webview: &WKWebView) {
             if let Some(address) = unsafe { webview.URL() } {
+                if let Some(url) = address.absoluteString() {
+                    let NavigationDelegateIvars { id, proxy, .. } = self.ivars();
+                    let _ = proxy.send_event(UserEvent::Failed(*id, url.to_string()));
+                }
                 show_page_error(webview, &address, "The page crashed.");
             }
         }

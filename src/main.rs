@@ -131,6 +131,10 @@ enum Command {
     HidePanel,
     SearchPanel(String),
     RemoveItem(String),
+    RenameBookmark {
+        url: String,
+        title: String,
+    },
     ClearHistory,
     /// Deletes the cookies and everything else that websites keep.
     ClearSiteData,
@@ -333,6 +337,9 @@ enum UserEvent {
 struct Page {
     webview: WebView,
     hooks: platform::Hooks,
+    /// The size that Ferrium set last. WebView2 goes back to it when it loads another page.
+    #[cfg(windows)]
+    zoom: Cell<f64>,
 }
 
 struct Tab {
@@ -427,11 +434,13 @@ impl Tab {
         url.map(address::without_password)
     }
 
-    /// Returns `None` for pages that cannot be opened again, such as an empty popup.
+    /// Returns `None` for pages that cannot be opened again, such as an empty popup. A pinned tab then keeps the
+    /// page before.
     fn save(&self) -> Option<SavedTab> {
         let url = match self.address() {
             START => String::new(),
             url if is_lasting(url) => address::without_password(url).into(),
+            _ if self.pinned => self.visited.clone(),
             _ => return None,
         };
         Some(SavedTab { url, title: self.title.clone(), pinned: self.pinned })
@@ -588,7 +597,12 @@ impl TabFactory {
                 webview.load_url(url)?;
             }
         }
-        Ok(Page { webview, hooks })
+        Ok(Page {
+            webview,
+            hooks,
+            #[cfg(windows)]
+            zoom: Cell::new(1.0),
+        })
     }
 }
 
@@ -675,7 +689,9 @@ impl App {
             .with_inner_size(placement.size())
             .with_min_inner_size(placement::MIN_SIZE);
         // Other windows would cover the first one exactly.
-        let screens = event_loop.available_monitors().map(|screen| (screen.position(), screen.size()));
+        let screens = event_loop
+            .available_monitors()
+            .map(|screen| (screen.position(), screen.size(), screen.scale_factor()));
         let position = placement.position_on(screens).filter(|_| session.is_some());
         if let Some(position) = position {
             window = window.with_position(position);
@@ -783,8 +799,8 @@ impl App {
         if let Some(session) = &app.session {
             let Session { tabs, active: last } = session.saved();
             let tabs = tabs.iter().filter(|tab| restore_all || tab.pinned);
-            // An empty tab is of no use next to the addresses to open.
-            if urls.is_empty() || tabs.clone().any(|tab| !tab.url.is_empty()) {
+            // An empty tab is of no use next to the addresses to open, unless it is pinned.
+            if urls.is_empty() || tabs.clone().any(|tab| !tab.url.is_empty() || tab.pinned) {
                 app.tabs = tabs.map(|tab| app.factory.restore(tab)).collect();
                 active = *last;
             }
@@ -978,16 +994,17 @@ impl App {
         self.close(index)
     }
 
-    /// Closes these tabs for the user. `stay` is another one, which becomes active if the active one goes.
-    fn close_many(&mut self, tabs: &[TabId], stay: TabId) -> wry::Result<()> {
-        if tabs.contains(&self.tabs[self.active].id)
-            && let Some(index) = self.position(stay)
-        {
+    /// Closes the other tabs, or only those to the right. The active tab stays if it can.
+    fn close_others(&mut self, id: TabId, only_right: bool) -> wry::Result<()> {
+        // The tab may have closed itself while its menu was open. Then it is unclear what the others are.
+        let Some(index) = self.position(id) else { return Ok(()) };
+        let others = self.others(index, only_right);
+        if others.contains(&self.tabs[self.active].id) {
             self.select(index)?;
         }
         // Backwards, so that reopening them puts each in its place.
-        for id in tabs.iter().rev() {
-            if let Some(index) = self.position(*id) {
+        for id in others.into_iter().rev() {
+            if let Some(index) = self.position(id) {
                 self.close_for_user(index)?;
             }
         }
@@ -995,10 +1012,11 @@ impl App {
     }
 
     /// The other tabs that are not pinned, or only those to the right.
-    fn others(&self, id: TabId, only_right: bool) -> Vec<TabId> {
-        let first = self.position(id).filter(|_| only_right).unwrap_or(0);
-        let others = self.tabs[first..].iter().filter(|tab| tab.id != id && !tab.pinned);
-        others.map(|tab| tab.id).collect()
+    fn others(&self, index: usize, only_right: bool) -> Vec<TabId> {
+        let others = self.tabs.iter().enumerate().filter(|(other, tab)| {
+            !tab.pinned && if only_right { *other > index } else { *other != index }
+        });
+        others.map(|(_, tab)| tab.id).collect()
     }
 
     fn show_tab_menu(&self, index: usize) {
@@ -1010,15 +1028,20 @@ impl App {
         self.factory.host.show_menu(
             &self.factory.window,
             vec![
-                entry(pin, tab.pinned || tab.save().is_some(), Command::TogglePin(id)),
+                // Only the window that keeps its tabs could bring a pinned one back.
+                entry(
+                    pin,
+                    self.session.is_some() && (tab.pinned || tab.save().is_some()),
+                    Command::TogglePin(id),
+                ),
                 entry("Duplicate tab", tab.save().is_some(), Command::DuplicateTab(Some(id))),
                 entry(mute, tab.page.is_some(), Command::ToggleMute(Some(id))),
                 None,
                 entry("Close tab", true, Command::CloseTab(id)),
-                entry("Close other tabs", !self.others(id, false).is_empty(), Command::CloseOtherTabs(id)),
+                entry("Close other tabs", !self.others(index, false).is_empty(), Command::CloseOtherTabs(id)),
                 entry(
                     "Close tabs to the right",
-                    !self.others(id, true).is_empty(),
+                    !self.others(index, true).is_empty(),
                     Command::CloseTabsToRight(id),
                 ),
                 None,
@@ -1270,7 +1293,7 @@ impl App {
     /// Brings the ad blocker of every tab up to date.
     fn apply_filter(&self) {
         for tab in &self.tabs {
-            if let Some(Page { webview, hooks }) = &tab.page {
+            if let Some(Page { webview, hooks, .. }) = &tab.page {
                 platform::apply_filter(webview, hooks, &self.factory.blocker, tab.address());
             }
         }
@@ -1506,9 +1529,11 @@ impl App {
             #[cfg(windows)]
             UserEvent::Zoomed(id, zoom) => {
                 if let Some(index) = self.position(id) {
-                    let Tab { url, loading, .. } = &self.tabs[index];
-                    // While a page loads, this comes from WebView2 and not from the user.
-                    if !loading && (self.zoom_levels.get(url) - zoom).abs() > 0.001 {
+                    let Tab { url, loading, page, .. } = &self.tabs[index];
+                    let is = |other: f64| (other - zoom).abs() < 0.001;
+                    // For the next page, WebView2 goes back to the size that Ferrium has set.
+                    let is_reset = *loading && page.as_ref().is_some_and(|page| is(page.zoom.get()));
+                    if !is_reset && !is(self.zoom_levels.get(url)) {
                         let url = url.clone();
                         self.set_zoom(&url, zoom, Some(id))?;
                     }
@@ -1751,8 +1776,8 @@ impl App {
                     self.toggle_pin(index)?;
                 }
             }
-            Command::CloseOtherTabs(id) => self.close_many(&self.others(id, false), id)?,
-            Command::CloseTabsToRight(id) => self.close_many(&self.others(id, true), id)?,
+            Command::CloseOtherTabs(id) => self.close_others(id, false)?,
+            Command::CloseTabsToRight(id) => self.close_others(id, true)?,
             Command::ShowTabMenu(id) => {
                 if let Some(index) = self.position(id) {
                     self.show_tab_menu(index);
@@ -1816,6 +1841,10 @@ impl App {
                 Some(Panel::Downloads) => {}
                 Some(Panel::Settings) | None => {}
             },
+            Command::RenameBookmark { url, title } => {
+                self.change_bookmarks(|bookmarks| bookmarks.rename(&url, &title))?;
+                self.call_shell("refreshPanel", &())?;
+            }
             #[cfg(not(windows))]
             Command::ShowDownload(path) => {
                 if !path.exists() {
@@ -1841,7 +1870,7 @@ impl App {
                     // The notice in place of a blocked page counts as failed, but the page may load now.
                     self.tabs[self.active].failed = None;
                     // Ads that are in the cache already would stay.
-                    if let Some(Page { webview, hooks }) = &self.tabs[self.active].page {
+                    if let Some(Page { webview, hooks, .. }) = &self.tabs[self.active].page {
                         platform::reload_without_cache(webview, hooks, &url)?;
                     }
                     self.call_shell("refreshPanel", &())?;
@@ -1887,6 +1916,7 @@ impl App {
                 self.change_history(History::clear)?;
                 if let Err(error) = self.zoom_levels.clear() {
                     eprintln!("ferrium: cannot delete the zoom levels: {error}");
+                    self.notify("Could not delete the sizes of sites")?;
                 }
                 self.tabs.iter().try_for_each(|tab| self.apply_zoom(tab))?;
                 self.render()?;
@@ -1974,10 +2004,11 @@ impl App {
 
     /// Gives a tab the size that the user has chosen for the site on screen.
     fn apply_zoom(&self, tab: &Tab) -> wry::Result<()> {
-        match &tab.page {
-            Some(page) => page.webview.zoom(self.zoom_levels.get(&tab.url)),
-            None => Ok(()),
-        }
+        let Some(page) = &tab.page else { return Ok(()) };
+        let zoom = self.zoom_levels.get(&tab.url);
+        #[cfg(windows)]
+        page.zoom.set(zoom);
+        page.webview.zoom(zoom)
     }
 
     fn focus_page(&self) -> wry::Result<()> {

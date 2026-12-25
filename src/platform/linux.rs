@@ -533,9 +533,11 @@ pub fn attach_tab(
         // WebKitGTK shows the error.
         false
     });
-    webview.connect_web_process_terminated(|webview, _| {
+    let events = proxy.clone();
+    webview.connect_web_process_terminated(move |webview, _| {
         // Keeps the address, so that reloading tries it again.
         let Some(url) = webview.uri() else { return };
+        let _ = events.send_event(UserEvent::Failed(id, url.to_string()));
         let page = url::Url::parse(&url).ok();
         let host = page.as_ref().and_then(|page| page.host_str()).unwrap_or_default();
         webview.load_alternate_html(&error_page(host, "The page crashed."), &url, Some(&url));

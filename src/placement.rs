@@ -40,16 +40,15 @@ impl Placement {
         LogicalSize::new(self.size.0.max(MIN_SIZE.width), self.size.1.max(MIN_SIZE.height))
     }
 
-    /// The position, unless the screen that the window was on is gone.
+    /// The position, unless the screen that the window was on is gone. Each screen comes with its scale.
     pub fn position_on(
         &self,
-        screens: impl IntoIterator<Item = (PhysicalPosition<i32>, PhysicalSize<u32>)>,
+        screens: impl IntoIterator<Item = (PhysicalPosition<i32>, PhysicalSize<u32>, f64)>,
     ) -> Option<PhysicalPosition<i32>> {
         let (x, y) = self.position?;
         let (left, top) = (i64::from(x), i64::from(y));
-        // The scale of the screen only makes the window wider than this.
-        let right = left + self.size().width as i64;
-        let is_reachable = |(corner, size): (PhysicalPosition<i32>, PhysicalSize<u32>)| {
+        let is_reachable = |(corner, size, scale): (PhysicalPosition<i32>, PhysicalSize<u32>, f64)| {
+            let right = left + (self.size().width * scale) as i64;
             let (screen_left, screen_top) = (i64::from(corner.x), i64::from(corner.y));
             let shown = right.min(screen_left + i64::from(size.width)) - left.max(screen_left);
             // Windows counts an invisible edge, which is above the screen if the window touches its top.
@@ -94,7 +93,7 @@ mod tests {
 
     #[test]
     fn stays_away_from_screens_that_are_gone() {
-        let screen = |x, y| (PhysicalPosition::new(x, y), PhysicalSize::new(1920, 1080));
+        let screen = |x, y| (PhysicalPosition::new(x, y), PhysicalSize::new(1920, 1080), 1.0);
         let at = |x, y| Placement { position: Some((x, y)), ..Default::default() };
         let found = |x, y, screens: &[_]| at(x, y).position_on(screens.iter().copied()).is_some();
         let (main, left) = (screen(0, 0), screen(-1920, 0));
@@ -108,6 +107,9 @@ mod tests {
         assert!(!found(100, 1070, &[main]));
         assert!(!found(100, -200, &[main]));
         assert!(Placement::default().position_on([main]).is_none());
+        // Twice as wide in the pixels of this screen, so that half of it shows.
+        assert!(!found(-1280, 100, &[main]));
+        assert!(found(-1280, 100, &[(main.0, main.1, 2.0)]));
     }
 
     #[test]

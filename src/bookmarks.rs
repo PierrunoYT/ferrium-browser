@@ -76,7 +76,7 @@ impl Bookmarks {
                 let Some(url) = url.map(|url| without_password(url.as_str()).into_owned()) else { continue };
                 usable += 1;
                 if known.insert(url.clone()) {
-                    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+                    let title = one_line(&title);
                     list.push(Bookmark { title: if title.is_empty() { url.clone() } else { title }, url });
                 }
             }
@@ -97,6 +97,16 @@ impl Bookmarks {
         html + "</DL><p>\n"
     }
 
+    /// Gives a bookmark another title, or its address if there is none.
+    pub fn rename(&mut self, url: &str, title: &str) -> io::Result<()> {
+        let title = one_line(title);
+        self.change(|list| {
+            if let Some(bookmark) = list.iter_mut().find(|bookmark| bookmark.url == url) {
+                bookmark.title = if title.is_empty() { url.to_owned() } else { title };
+            }
+        })
+    }
+
     pub fn remove(&mut self, url: &str) -> io::Result<()> {
         self.change(|list| list.retain(|bookmark| bookmark.url != url))
     }
@@ -111,6 +121,10 @@ impl Bookmarks {
         self.list = list;
         Ok(())
     }
+}
+
+fn one_line(title: &str) -> String {
+    title.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Makes text safe to use in HTML.
@@ -172,6 +186,14 @@ mod tests {
         assert_eq!(Bookmarks::open(&folder).list(), [bookmark("b")]);
         two.reload().unwrap();
         assert_eq!(two.list(), [bookmark("b")]);
+
+        two.rename("https://b.test/", " My\n page ").unwrap();
+        // The other window has removed this one.
+        two.rename("https://a.test/", "Gone").unwrap();
+        let renamed = Bookmark { title: "My page".into(), ..bookmark("b") };
+        assert_eq!(Bookmarks::open(&folder).list(), [renamed]);
+        two.rename("https://b.test/", " ").unwrap();
+        assert_eq!(two.list()[0].title, "https://b.test/");
 
         let file = folder.join("bookmarks.json");
         fs::write(&file, "[{").unwrap();

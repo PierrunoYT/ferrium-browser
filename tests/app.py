@@ -120,6 +120,8 @@ class Server(BaseHTTPRequestHandler):
             # Tells what the site has kept from the visit before, and by which page.
             content += (f'<script>fetch("stored?by={name}&had=" + localStorage.kept);'
                         f'localStorage.kept = "{name}";</script>')
+        if "close" in query:
+            content += f'<script>setTimeout(() => window.close(), {query["close"]});</script>'
         if "size" in query:
             # A page gets narrower when its content gets larger.
             content += (f'<script>const tell = () => fetch("width?of={name}&is=" + innerWidth);'
@@ -252,10 +254,11 @@ class App:
                    "last tab": 'keystroke "9"', "settings": 'keystroke ","', "move left": "key code 116", "move right": "key code 121",
                    "mute": 'keystroke "m"', "private window": 'keystroke "n"',
                    "downloads": 'keystroke "l"', "duplicate": 'keystroke "k"', "reopen": 'keystroke "t"',
-                   "zoom in": 'keystroke "="', "zoom reset": 'keystroke "0"'}[action]
+                   "zoom in": 'keystroke "="', "zoom reset": 'keystroke "0"', "bookmark": 'keystroke "d"',
+                   "bookmarks": 'keystroke "b"'}[action]
             held = ("{control down, shift down}" if action.startswith("move")
                     else "{command down, shift down}" if action in ("private window", "duplicate", "reopen")
-                    else "{command down, option down}" if action == "downloads"
+                    else "{command down, option down}" if action in ("downloads", "bookmarks")
                     else "control down" if action == "mute" else "command down")
             self.script(f"{key} using {held}")
         else:
@@ -266,7 +269,8 @@ class App:
                                       "mute": "ctrl+m", "private window": "ctrl+shift+n",
                                       "downloads": "ctrl+j", "duplicate": "ctrl+shift+k",
                                       "reopen": "ctrl+shift+t", "zoom in": "ctrl+equal",
-                                      "zoom reset": "ctrl+0"}[action])
+                                      "zoom reset": "ctrl+0", "bookmark": "ctrl+d",
+                                      "bookmarks": "ctrl+shift+o"}[action])
 
     def arrow_down(self):
         self.script("key code 125") if MAC else output("xdotool", "key", "Down")
@@ -332,9 +336,9 @@ class App:
         else:
             output("xdotool", "mousemove", str(x), str(y), "sleep", "0.3", "click", "1")
 
-    def choose_in_tab_menu(self, place, name, pinned=0):
-        """Right-clicks the tab at this place, counted from zero, and chooses an entry. `pinned` tells how many
-        tabs are."""
+    def choose_in_tab_menu(self, place, name, pinned=0, wait=0):
+        """Right-clicks the tab at this place, counted from zero, and chooses an entry after some seconds.
+        `pinned` tells how many tabs are."""
         left, top, *_ = self.bounds()
         x = 44 * place + 22 if place < pinned else 44 * pinned + 220 * (place - pinned) + 80
         x, y = left + 6 + x, top + TITLE_BAR + 22
@@ -344,6 +348,7 @@ class App:
             output("xdotool", "mousemove", str(x), str(y), "sleep", "0.3", "click", "3")
         time.sleep(1)
         self.screenshot("tab_menu")
+        time.sleep(wait)
         if MAC:
             self.script(f'keystroke "{name}"')
         else:
@@ -661,6 +666,17 @@ def test_closes_tabs_with_the_menu():
     check_tabs("red", "green", "blue")
 
 
+def test_ignores_the_menu_of_a_tab_that_is_gone():
+    open_tabs("red", "green")
+    app.go(url("a", "opener", link=url("a", "brief", close=5000), target="_blank"))
+    wait_title("opener")
+    app.click_page()
+    wait_title("brief")
+    app.choose_in_tab_menu(2, "Close other tabs", wait=5)
+    wait_title("opener")
+    check_tabs("red", "opener", "opener")
+
+
 def test_pins_a_tab():
     open_tabs("red", "green", "blue")
     app.choose_in_tab_menu(1, "Pin tab")
@@ -856,6 +872,8 @@ def test_survives_crashed_pages():
     for process in processes:
         os.kill(process, signal.SIGKILL)
     wait_title(f"a.{DOMAIN}")
+    time.sleep(1)
+    check(f'"a.{DOMAIN}"' not in saved("history.jsonl"), "the history has the title of the error")
     app.press("reload")
     wait_title("fragile")
     # The toolbar was gone, too.
@@ -878,6 +896,27 @@ def test_opens_links_of_other_programs_in_a_tab():
     wait_title("red")
     app.press("last tab")
     wait_title("linked")
+
+
+def test_renames_a_bookmark():
+    app.start_anew()
+    app.go(url("a", "dull"))
+    wait_title("dull")
+    app.press("bookmark")
+    wait_for("the bookmark was not saved", lambda: '"dull probe' in saved("bookmarks.json"))
+    app.press("bookmarks")
+    time.sleep(1)
+    left, top, width, _ = app.bounds()
+    # The button is next to the one that removes the first bookmark.
+    right = left + width - max(24, (width - 800) // 2)
+    app.click(right - 48, top + TITLE_BAR + 170)
+    time.sleep(0.5)
+    app.script('keystroke "Great"') if MAC else output("xdotool", "type", "--delay", "5", "Great")
+    time.sleep(0.3)
+    app.screenshot("rename")
+    app.script("key code 36") if MAC else output("xdotool", "key", "Return")
+    wait_for("the bookmark has its old title", lambda: '"title": "Great"' in saved("bookmarks.json"))
+    app.press("bookmarks")
 
 
 def width_of(name):

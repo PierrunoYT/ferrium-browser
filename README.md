@@ -44,7 +44,7 @@ Ferrium is one of the open-source desktop apps from [Pierruno](https://pierruno.
   settings. `@bing ferrets` searches with Bing just once, and the other names work the same way.
   Local servers such as `localhost:3000` and files such as `C:\page.html` or
   `/home/me/page.html` work too.
-- **Bookmarks.** The star in the address bar keeps a page. Your bookmarks are in a list that you can search,
+- **Bookmarks.** The star in the address bar keeps a page. Your bookmarks are in a list to search and rename them,
   and those of websites are on the start page too.
 - **Moving in.** Import the bookmarks of your last browser, or export yours, and make Ferrium the default browser
   in the settings. Links in other programs then open as tabs.

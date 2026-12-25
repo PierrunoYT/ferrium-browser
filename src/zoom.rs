@@ -91,9 +91,12 @@ impl ZoomLevels {
         })
     }
 
-    /// The names of the sites tell where the user has been.
+    /// The names of the sites tell where the user has been. A private window deletes them, too, as it does with
+    /// the history.
     pub fn clear(&mut self) -> io::Result<()> {
-        self.change(BTreeMap::clear)
+        self.levels.clear();
+        let _lock = lock(&self.path)?;
+        replace_file(&self.path, b"{}")
     }
 
     fn change(&mut self, change: impl FnOnce(&mut BTreeMap<String, f64>)) -> io::Result<()> {
@@ -144,7 +147,8 @@ mod tests {
         assert_eq!(private.get("https://secret.test/"), 2.0);
         assert!(!std::fs::read_to_string(folder.join("zoom.json")).unwrap().contains("secret"));
 
-        levels.clear().unwrap();
+        private.clear().unwrap();
+        assert!(levels.reload());
         assert_eq!(ZoomLevels::open(&folder, false).get("https://b.test/"), 1.0);
         std::fs::remove_dir_all(folder).unwrap();
     }
