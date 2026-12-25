@@ -103,8 +103,9 @@ class Server(BaseHTTPRequestHandler):
             content += (f'<form method="post" action="{query["form"].replace("&", "&amp;")}">'
                         '<input type="hidden" name="field" value="kept"><button>send</button></form>')
         if "keep" in query:
-            # Tells what the site has kept from the visit before.
-            content += '<script>fetch("stored?" + localStorage.kept); localStorage.kept = "yes";</script>'
+            # Tells what the site has kept from the visit before, and by which page.
+            content += (f'<script>fetch("stored?by={name}&had=" + localStorage.kept);'
+                        f'localStorage.kept = "{name}";</script>')
         if "tone" in query:
             content += f"<button onclick='{TONE}'>play</button>"
         for number in range(int(query.get("ads", 0))):
@@ -118,7 +119,7 @@ class Server(BaseHTTPRequestHandler):
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
         if "keep" in query:
-            self.send_header("Set-Cookie", "kept=yes; Max-Age=86400")
+            self.send_header("Set-Cookie", f"kept={name}; Max-Age=86400")
         self.end_headers()
         self.wfile.write(body)
 
@@ -167,12 +168,16 @@ class App:
     def window(self):
         return output("xdotool", "search", "--onlyvisible", "--name", "Ferrium$").split("\n")[-1]
 
-    def start(self, *addresses):
-        env = {**os.environ}
+    def environment(self):
         # On macOS, this only moves the profile. WebKit keeps its data apart from the installed app itself.
-        env["HOME" if MAC else "XDG_DATA_HOME"] = str(self.home if MAC else self.home / "data")
-        self.process = subprocess.Popen([self.binary, *addresses], env=env)
+        return {**os.environ, "HOME" if MAC else "XDG_DATA_HOME": str(self.home if MAC else self.home / "data")}
+
+    def start(self, *addresses):
+        self.process = subprocess.Popen([self.binary, *addresses], env=self.environment())
         wait_for("the window did not open", self.title, 90)
+        self.focus()
+
+    def focus(self):
         if MAC:
             self.script("set frontmost to true")
         else:
@@ -210,6 +215,9 @@ class App:
         return output("xdotool", "getwindowname", window) if window else ""
 
     def press(self, action):
+        if not MAC and not output("xdotool", "getwindowfocus"):
+            # Without a window manager, the display sometimes takes the keyboard away from a new window.
+            self.focus()
         if MAC:
             key = {"address": 'keystroke "l"', "back": 'keystroke "["', "forward": 'keystroke "]"',
                    "reload": 'keystroke "r"', "close tab": 'keystroke "w"', "quit": 'keystroke "q"',
@@ -312,7 +320,8 @@ class App:
             pixels, depth = content[int.from_bytes(content[10:14], "little"):], content[28] // 8
         else:
             command = ["import", "-window", "root", "-crop", f"{size}x{size}+{x}+{y}", "-depth", "8", "rgb:-"]
-            pixels, depth = subprocess.run(command, capture_output=True).stdout, 3
+            pixels, depth = subprocess.run(command, capture_output=True, check=True).stdout, 3
+        assert pixels, "there is no picture of the button"
         # Nothing but the color of the tab.
         return b"" if pixels == pixels[:depth] * (len(pixels) // depth) else pixels
 
@@ -519,6 +528,7 @@ def test_moves_tabs():
     # Until the page loads, its title comes from the last time, and Ferrium may miss the keys.
     wait_for("the page did not load again", lambda: seen("a", "/red"))
     wait_title("red")
+    app.focus()
     time.sleep(0.5)
     check_tabs("green", "blue", "red")
 
@@ -559,7 +569,8 @@ def test_switches_to_an_open_tab():
     app.go("red", suggestion=True)
     wait_title("red")
     check_tabs("red", "green", "blue")
-    check(len(seen("a")) == 4, "a page was loaded again")
+    pages = [request[2] for request in seen("a") if request[2] in ("/home", "/red", "/green", "/blue")]
+    check(sorted(pages) == ["/blue", "/green", "/home", "/red"], f"a page was loaded again: {pages}")
 
 
 def saved(name):
@@ -580,43 +591,63 @@ def test_searches_with_the_chosen_engine():
     wait_for("the search went elsewhere", lambda: "https://www.bing.com/search?q=ferret" in saved("session.json"))
 
 
-def visit_site_that_keeps(name, kept):
-    """Opens a page that keeps a cookie and other data, and checks whether the site still had them."""
+def check_kept(name, before, seconds=15):
+    """Checks that the site had what the page `before` kept when the page `name` opened, or nothing."""
+    stored = wait_for(f"the page {name!r} did not tell what it had kept",
+                      lambda: seen("a", f"/stored?by={name}&"), seconds)
+    cookie = seen("a", f"/{name}?")[0][4]
+    check(stored[0][2] == f"/stored?by={name}&had={before or 'undefined'}", f"the site had {stored[0][2]!r}")
+    check(cookie == (f"kept={before}" if before else ""), f"the site had the cookie {cookie!r}")
+    requests.clear()
+
+
+def visit_site_that_keeps(name, before):
+    """Opens a page that keeps a cookie and other data, and checks what the site still had."""
     app.go(url("a", name, keep=1))
     wait_title(name)
-    stored = wait_for("the page did not tell what it had kept", lambda: seen("a", "/stored"))
-    cookie = seen("a", f"/{name}?")[0][4]
-    check(stored[0][2] == f"/stored?{'yes' if kept else 'undefined'}", f"the site had {stored[0][2]!r}")
-    check(cookie == ("kept=yes" if kept else ""), f"the site had the cookie {cookie!r}")
-    requests.clear()
+    check_kept(name, before)
 
 
 def test_forgets_private_windows():
     app.start_anew()
-    visit_site_that_keeps("public", False)
+    # On macOS, the site may still have something from another run of this test.
+    app.go(url("a", "public", keep=1))
+    wait_for("the page did not tell what it had kept", lambda: seen("a", "/stored?by=public&"))
+    wait_title("public")
+    requests.clear()
     app.stop()
     app.start("--private", url("a", "hidden"))
     wait_title("hidden")
     check(app.title().endswith(" - Private - Ferrium"), "the window does not look private")
-    visit_site_that_keeps("secret", False)
+    visit_site_that_keeps("secret", None)
     # The tabs of the window share what sites keep.
     app.press("new tab")
     wait_title("New tab - Private")
-    visit_site_that_keeps("private", True)
+    visit_site_that_keeps("private", "secret")
     app.press("close tab")
     wait_title("secret")
     app.press("close tab")
     wait_for("closing the last tab did not end Ferrium", lambda: app.process.poll() is not None)
     app.start()
     wait_title("public")
-    visit_site_that_keeps("again", True)
+    # The page from the last time has opened once more.
+    check_kept("public", "public")
+    visit_site_that_keeps("again", "public")
     app.stop()
     # Without a page, the toolbar might not be ready for the keys yet.
     app.start("--private", url("a", "hidden"))
     wait_title("hidden")
-    visit_site_that_keeps("later", False)
+    visit_site_that_keeps("later", None)
+    # Two private windows know nothing of each other.
+    other = subprocess.Popen([app.binary, "--private", url("a", "other", keep=1)], env=app.environment())
+    try:
+        # Ferrium itself may need half a minute to start on the machines of GitHub.
+        check_kept("other", None, 90)
+    finally:
+        other.terminate()
+        other.wait(20)
     app.stop()
-    names = [url("a", name) for name in ("public", "again", "hidden", "secret", "private", "later")]
+    names = [url("a", name) for name in ("public", "again", "hidden", "secret", "private", "later", "other")]
     known = [name for name in names if name in saved("history.jsonl") + saved("session.json")]
     check(known == names[:2], f"Ferrium remembers {known}")
     app.start()
@@ -636,6 +667,8 @@ def test_opens_a_private_window():
         wait_for("the private window has no title", lambda: title() == "New tab - Private - Ferrium", 60)
     finally:
         os.kill(window, signal.SIGTERM)
+        wait_for("the private window did not close", lambda: not output(*child))
+        app.focus()
 
 
 def test_keeps_the_notice_after_a_restart():
