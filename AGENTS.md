@@ -40,6 +40,7 @@ it, never end the process yourself.
 |`src/downloads.rs`|The list of downloads on macOS and Linux|
 |`src/handover.rs`|Handing addresses to a Ferrium that runs already|
 |`src/profile.rs`|What the files in the browser profile share|
+|`src/reopen.rs`|What to open again after WebView2 crashed|
 |`src/start.rs`|Building the start page|
 | `src/shell.html` | Tab strip and toolbar |
 |`src/start.html`|Start page, loaded as a `data:` address|

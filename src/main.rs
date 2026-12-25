@@ -19,6 +19,8 @@ mod handover;
 mod history;
 mod platform;
 mod profile;
+#[cfg(windows)]
+mod reopen;
 mod session;
 mod settings;
 mod start;
@@ -64,9 +66,6 @@ const SETTINGS_CHECK: Duration = Duration::from_secs(60 * 60);
 const MAX_CLOSED_TABS: usize = 25;
 /// The argument that opens a private window.
 const PRIVATE: &str = "--private";
-/// The environment variable with the file whose addresses to reopen after a crash.
-#[cfg(windows)]
-const REOPEN: &str = "FERRIUM_REOPEN";
 /// How many visited pages the history shows. Searching finds the others.
 const MAX_SHOWN_PAGES: usize = 500;
 
@@ -710,16 +709,11 @@ impl App {
             shell_focused,
         };
         #[cfg(windows)]
-        let reopen = if private { Vec::new() } else { reopen_files() };
-        #[cfg(windows)]
-        let reopen: Vec<_> = reopen
-            .into_iter()
-            .filter_map(|file| Some((std::fs::read_to_string(&file).ok()?, file)))
-            .collect();
+        let left = if private { Vec::new() } else { reopen::left(platform::data_dir().as_deref()) };
         #[cfg(windows)]
         let arguments = arguments
             .into_iter()
-            .chain(reopen.iter().flat_map(|(addresses, _)| addresses.lines().map(str::to_owned)));
+            .chain(left.iter().flat_map(|left| left.addresses.lines().map(str::to_owned)));
         let engine = app.settings.get().search;
         let urls: Vec<String> =
             arguments.into_iter().filter_map(|argument| address::resolve(&argument, engine)).collect();
@@ -738,9 +732,7 @@ impl App {
             app.open_tab(Some(url))?;
         }
         #[cfg(windows)]
-        for (_, file) in reopen {
-            let _ = std::fs::remove_file(file);
-        }
+        left.into_iter().for_each(reopen::Left::delete);
         if urls.is_empty() {
             if app.tabs.is_empty() {
                 app.open_tab(Some(START))?;
@@ -1927,37 +1919,20 @@ fn open_private_window() -> std::io::Result<()> {
     Ok(())
 }
 
-/// The files with addresses to reopen after a crash that are not in the session file, one per line. Each window
-/// has its own. They can be too long for a command line, and in a file they are not lost if Ferrium fails to
-/// start again: the next one that the user starts opens them.
-#[cfg(windows)]
-fn reopen_files() -> Vec<std::path::PathBuf> {
-    if let Some(own) = env::var_os(REOPEN) {
-        return vec![own.into()];
-    }
-    let files = platform::data_dir().and_then(|folder| std::fs::read_dir(folder).ok());
-    let files = files.into_iter().flatten().flatten().map(|file| file.path());
-    let is_one = |file: &std::path::PathBuf| {
-        let name = file.file_name().unwrap_or_default().to_string_lossy();
-        name.starts_with("reopen") && name.ends_with(".txt")
-    };
-    files.filter(is_one).collect()
-}
-
 /// Asks before it starts Ferrium again, so that repeated crashes cannot go on forever.
 #[cfg(windows)]
 fn restart(addresses: &[String]) {
-    let name = format!("reopen-{}.txt", std::process::id());
-    let file = platform::data_dir().unwrap_or_default().join(name);
-    let saved =
-        if addresses.is_empty() { Ok(()) } else { std::fs::write(&file, addresses.join("\n")) };
+    let saved = reopen::Pending::save(&platform::data_dir().unwrap_or_default(), addresses);
     platform::show_error(
         "Microsoft Edge WebView2, which displays the pages, stopped working.\n\n\
          Ferrium will start again and reopen your tabs.",
     );
-    let started = saved
-        .and_then(|()| env::current_exe())
-        .and_then(|program| std::process::Command::new(program).env(REOPEN, file).spawn());
+    let started = saved.and_then(|pending| {
+        let mut program = std::process::Command::new(env::current_exe()?);
+        let mut new = program.env(reopen::REOPEN, pending.file()).spawn()?;
+        pending.wait_for(&mut new);
+        Ok(())
+    });
     if let Err(error) = started {
         platform::show_error(&format!("Ferrium could not start again.\n\n{error}"));
     }

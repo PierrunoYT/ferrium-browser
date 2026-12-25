@@ -217,6 +217,7 @@ cargo test
 | `assets/ublock/` | The scripts of uBlock Origin, and the program that converts them |
 | `tests/app.py` | Uses the running app on macOS and Linux, with clicks and key presses |
 | `src/profile.rs` | What the files in the browser profile share |
+| `src/reopen.rs` | What to open again after WebView2 crashed |
 | `src/start.rs` | Building the start page |
 | `src/shell.html` | Tab strip, toolbar, suggestions and lists |
 | `src/start.html` | Start page |
