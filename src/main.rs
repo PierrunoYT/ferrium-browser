@@ -121,6 +121,8 @@ enum Command {
     SearchPanel(String),
     RemoveItem(String),
     ClearHistory,
+    /// Deletes the cookies and everything else that websites keep.
+    ClearSiteData,
     /// Blocks ads on the site of the active page, or allows them.
     ToggleBlocking,
     /// Blocks ads, except on the allowed sites, or nowhere.
@@ -1671,6 +1673,13 @@ impl App {
                 self.change_history(History::clear)?;
                 self.call_shell("refreshPanel", &())?;
             }
+            Command::ClearSiteData => match platform::clear_site_data(page) {
+                Ok(()) => self.notify("Deleting cookies and site data")?,
+                Err(error) => {
+                    eprintln!("ferrium: cannot delete the data of websites: {error}");
+                    self.notify("Could not delete the cookies and site data")?;
+                }
+            },
             Command::Suggest(input) => {
                 let others = self.tabs.iter().enumerate().filter(|(index, _)| *index != self.active);
                 let (ids, open): (Vec<TabId>, Vec<Bookmark>) = others

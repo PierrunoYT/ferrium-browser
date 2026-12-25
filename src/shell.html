@@ -217,6 +217,9 @@
     <h2>Private windows</h2>
     <p>Ferrium forgets their pages, cookies and logins when you close them. Bookmarks, downloads and changed settings stay.</p>
     <button id="openPrivate" class="text">New private window</button>
+    <h2>Cookies and site data</h2>
+    <p>Deletes what websites keep on this computer, which logs you out of them. Bookmarks, history and downloads stay.</p>
+    <button id="forget" class="text"></button>
     <h2>Default browser</h2>
     <p>Links in other programs can open in Ferrium.</p>
     <button id="becomeDefault" class="text">Make Ferrium the default browser</button>
@@ -427,6 +430,7 @@
     $("search").hidden = panel === "settings";
     $("engines").hidden = $("more").hidden = panel !== "settings";
     askToClear(false);
+    askToForget(false);
     if (panel) $("search").focus();
   }
 
@@ -447,16 +451,21 @@
     $("engines").querySelector(":checked").focus();
   };
 
-  let clearTimer;
-  function askToClear(ask) {
-    clearTimeout(clearTimer);
-    $("clear").textContent = ask ? "Click again to clear all" : "Clear history";
-    if (ask) clearTimer = setTimeout(askToClear, 4000, false);
-    $("clear").onclick = () => {
-      askToClear(!ask);
-      if (ask) send("clearHistory");
+  // Makes a button that only sends its command when it is clicked twice.
+  function askTwice(id, text, question, command) {
+    let timer;
+    return function show(ask) {
+      clearTimeout(timer);
+      $(id).textContent = ask ? question : text;
+      if (ask) timer = setTimeout(show, 4000, false);
+      $(id).onclick = () => {
+        show(!ask);
+        if (ask) send(command);
+      };
     };
   }
+  const askToClear = askTwice("clear", "Clear history", "Click again to clear all", "clearHistory");
+  const askToForget = askTwice("forget", "Delete cookies and site data", "Click again to delete all", "clearSiteData");
 
   const dates = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
   function createItem({ title, url, time, note }) {

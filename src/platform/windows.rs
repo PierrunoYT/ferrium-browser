@@ -23,7 +23,8 @@ use tao::{
     window::{Icon, Window, WindowBuilder},
 };
 use webview2_com::{
-    AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler,
+    AcceleratorKeyPressedEventHandler, ClearBrowsingDataCompletedHandler,
+    ContainsFullScreenElementChangedEventHandler,
     FocusChangedEventHandler, HistoryChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler,
     Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler, SourceChangedEventHandler, WindowCloseRequestedEventHandler,
@@ -159,6 +160,20 @@ pub fn data_dir() -> Option<PathBuf> {
 /// Shows the list that WebView2 keeps, next to the page.
 pub fn show_downloads(tab: &WebView) -> wry::Result<()> {
     Ok(unsafe { tab.webview().cast::<ICoreWebView2_9>()?.OpenDefaultDownloadDialog() }?)
+}
+
+/// Deletes the cookies, other data and cache of all websites. Unlike what wry does, this keeps the list of
+/// downloads and the permissions of websites.
+pub fn clear_site_data(tab: &WebView) -> wry::Result<()> {
+    let kinds = COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_SITE | COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE;
+    let handler = ClearBrowsingDataCompletedHandler::create(Box::new(|result| {
+        if let Err(error) = result {
+            eprintln!("ferrium: cannot delete the data of websites: {error}");
+        }
+        Ok(())
+    }));
+    let profile = unsafe { tab.webview().cast::<ICoreWebView2_13>()?.Profile() }?;
+    Ok(unsafe { profile.cast::<ICoreWebView2Profile2>()?.ClearBrowsingData(kinds, &handler) }?)
 }
 
 /// Only the user can choose the default browser, in the settings of Windows. The installer lists Ferrium there.

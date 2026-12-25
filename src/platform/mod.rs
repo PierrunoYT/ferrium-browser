@@ -39,6 +39,12 @@ pub use bounds::layout;
 #[cfg(not(target_os = "macos"))]
 pub use data_dir as profile_dir;
 
+/// Deletes the cookies, other data and cache of all websites.
+#[cfg(not(windows))]
+pub fn clear_site_data(tab: &wry::WebView) -> wry::Result<()> {
+    tab.clear_all_browsing_data()
+}
+
 /// Places the webviews by coordinates. On Linux, GTK containers do this.
 #[cfg(not(target_os = "linux"))]
 mod bounds {

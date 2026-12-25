@@ -12,6 +12,8 @@ Notable changes to Ferrium are listed here. The format follows
   `@bing ferrets`.
 - Ctrl+Shift+K (⇧⌘K on macOS) opens the page of the tab once more in a new tab next to it.
 - The settings have a switch for whether Ferrium reopens your tabs when it starts.
+- A button in the settings deletes the cookies and everything else that websites keep on your computer. Your
+  bookmarks, history and downloads stay.
 
 ## [0.4.0] - 2026-12-25
 
