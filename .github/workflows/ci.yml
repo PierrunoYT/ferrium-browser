@@ -49,7 +49,8 @@ jobs:
       matrix:
         include:
           - { system: Windows, runner: windows-latest, file: Ferrium-Setup.exe }
-          - { system: macOS, runner: macos-latest, file: Ferrium.dmg }
+          # A paid Mac of instabox.sh, which builds more than three times as fast. `macos-latest` works, too.
+          - { system: macOS, runner: instabox-macos, file: Ferrium.dmg }
           # The package needs the release it was built on or a later one, so this is an old one.
           - { system: Linux, runner: ubuntu-22.04, file: ferrium.deb }
     steps:

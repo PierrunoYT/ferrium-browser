@@ -18,7 +18,8 @@ cargo clippy --all-targets
 Clippy must be free of warnings on every system, since each one compiles its own module.
 `.github/workflows/ci.yml` runs clippy and the tests on all three after each push. It also builds the
 packages, installs them and starts Ferrium. On macOS and Linux, `tests/app.py` then uses it with real clicks
-and key presses.
+and key presses. The macOS package is built on a paid Mac of instabox.sh. If that job stays queued,
+`instabox ci` tells why. `tests/app.py` cannot run there, since macOS does not let it control other apps.
 
 On Windows, a release build fails with "access denied" while `ferrium.exe` is running: ask the user to close
 it, never end the process yourself.
