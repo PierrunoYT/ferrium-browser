@@ -25,7 +25,8 @@ jobs:
         include:
           - { system: Windows, runner: windows-latest }
           - { system: macOS, runner: macos-latest }
-          - { system: Linux, runner: ubuntu-latest }
+          # Machines of instabox.sh are paid, but faster. They have Ubuntu 24.04 and no Windows.
+          - { system: Linux, runner: instabox-medium }
     steps:
       - uses: actions/checkout@v7
       - name: Install libraries
@@ -200,7 +201,7 @@ jobs:
       matrix:
         include:
           - { system: macOS, runner: macos-latest, file: Ferrium.dmg }
-          - { system: Linux, runner: ubuntu-latest, file: ferrium.deb }
+          - { system: Linux, runner: instabox-medium, file: ferrium.deb }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -219,6 +220,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y xvfb xdotool imagemagick ./ferrium.deb
+          # instabox mounts a file over this one, and then Linux does not let the sandbox of WebKit start.
+          sudo umount /proc/sys/kernel/random/boot_id
           # Without `-noreset`, the display is gone for a moment whenever a test restarts Ferrium. Without a
           # session, every start takes about 30 seconds.
           xvfb-run -a -s '-screen 0 1280x800x24 -noreset' \
