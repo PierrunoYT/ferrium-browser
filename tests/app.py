@@ -36,7 +36,7 @@ TITLE_BAR = 32 if MAC else 0
 TOOLBAR = 82
 
 # What the arrow keys can reach in the menu of a tab if there are other tabs on both sides.
-TAB_MENU = ["Duplicate tab", "Mute tab", "Close tab", "Close other tabs", "Close tabs to the right"]
+TAB_MENU = ["Pin tab", "Duplicate tab", "Mute tab", "Close tab", "Close other tabs", "Close tabs to the right"]
 
 RULES = f"""! Title: Test rules
 ||ads.{DOMAIN}^
@@ -326,25 +326,26 @@ class App:
         else:
             output("xdotool", "mousemove", str(x), str(y), "sleep", "0.3", "click", "1")
 
-    def choose_in_tab_menu(self, place, *names):
-        """Right-clicks the tab at this place, counted from zero, and types the start of an entry."""
+    def choose_in_tab_menu(self, place, name, pinned=0):
+        """Right-clicks the tab at this place, counted from zero, and chooses an entry. `pinned` tells how many
+        tabs are."""
         left, top, *_ = self.bounds()
-        x, y = left + 6 + 220 * place + 80, top + TITLE_BAR + 22
+        x = 44 * place + 22 if place < pinned else 44 * pinned + 220 * (place - pinned) + 80
+        x, y = left + 6 + x, top + TITLE_BAR + 22
         if MAC:
             output("cliclick", f"m:{x},{y}", "w:300", f"rc:{x},{y}")
         else:
             output("xdotool", "mousemove", str(x), str(y), "sleep", "0.3", "click", "3")
         time.sleep(1)
         self.screenshot("tab_menu")
-        for name in names:
-            if MAC:
-                self.script(f'keystroke "{name}"')
-            else:
-                # GTK has no search by name in menus.
-                for _ in range(TAB_MENU.index(name) + 1):
-                    output("xdotool", "key", "Down")
-                    time.sleep(0.1)
-            time.sleep(0.3)
+        if MAC:
+            self.script(f'keystroke "{name}"')
+        else:
+            # GTK has no search by name in menus.
+            for _ in range(TAB_MENU.index(name.replace("Unpin", "Pin")) + 1):
+                output("xdotool", "key", "Down")
+                time.sleep(0.1)
+        time.sleep(0.3)
         self.script("key code 36") if MAC else output("xdotool", "key", "Return")
         time.sleep(0.5)
 
@@ -652,6 +653,31 @@ def test_closes_tabs_with_the_menu():
     app.press("reopen")
     wait_title("blue")
     check_tabs("red", "green", "blue")
+
+
+def test_pins_a_tab():
+    open_tabs("red", "green", "blue")
+    app.choose_in_tab_menu(1, "Pin tab")
+    check_tabs("green", "red", "blue")
+    # Nothing gets in front of it.
+    app.press("move left")
+    app.press("move left")
+    time.sleep(0.5)
+    check_tabs("green", "blue", "red")
+    app.choose_in_tab_menu(1, "Close other tabs", pinned=1)
+    check_tabs("green", "blue", "blue")
+    app.press_control("restore tabs")
+    wait_for("the setting was not saved", lambda: '"restore_tabs": false' in saved("settings.json"))
+    app.stop()
+    app.start()
+    wait_title("New tab")
+    app.press("first tab")
+    wait_title("green")
+    app.press("last tab")
+    wait_title("New tab")
+    app.choose_in_tab_menu(0, "Unpin tab", pinned=1)
+    wait_for("the tab is still pinned", lambda: '"pinned"' not in saved("session.json"))
+    app.start_anew()
 
 
 def test_mutes_a_tab():

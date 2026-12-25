@@ -108,6 +108,8 @@ enum Command {
     DuplicateTab(Option<TabId>),
     CloseOtherTabs(TabId),
     CloseTabsToRight(TabId),
+    /// Keeps a tab in front of the others, or stops that.
+    TogglePin(TabId),
     /// Shows what the user can do with a tab.
     ShowTabMenu(TabId),
     Navigate(String),
@@ -347,6 +349,8 @@ struct Tab {
     /// Whether the page plays sound, even if nobody hears it because the tab is muted.
     playing: bool,
     muted: bool,
+    /// Pinned tabs are in front of all others.
+    pinned: bool,
     zoom: f64,
 }
 
@@ -383,6 +387,8 @@ struct ShellTab<'a> {
     loading: bool,
     playing: bool,
     muted: bool,
+    /// The letter that a pinned tab shows in place of its title.
+    pinned: Option<char>,
 }
 
 impl Tab {
@@ -423,7 +429,16 @@ impl Tab {
             url if is_lasting(url) => address::without_password(url).into(),
             _ => return None,
         };
-        Some(SavedTab { url, title: self.title.clone() })
+        Some(SavedTab { url, title: self.title.clone(), pinned: self.pinned })
+    }
+
+    /// The letter for a pinned tab, from the name of the site.
+    fn letter(&self) -> char {
+        let address = url::Url::parse(self.address()).ok();
+        let host = address.as_ref().and_then(|address| address.host_str()).unwrap_or(&self.title);
+        let name = host.strip_prefix("www.").unwrap_or(host);
+        let letter = name.chars().find(|letter| letter.is_alphanumeric()).unwrap_or('•');
+        letter.to_uppercase().next().unwrap_or(letter)
     }
 }
 
@@ -467,6 +482,7 @@ impl TabFactory {
             loading: url.is_some(),
             playing: false,
             muted: false,
+            pinned: false,
             zoom: 1.0,
         })
     }
@@ -486,6 +502,7 @@ impl TabFactory {
             loading: false,
             playing: false,
             muted: false,
+            pinned: tab.pinned,
             zoom: 1.0,
         }
     }
@@ -757,13 +774,13 @@ impl App {
         let urls: Vec<String> =
             arguments.into_iter().filter_map(|argument| address::resolve(&argument, engine)).collect();
         let mut active = 0;
-        if let Some(session) = &app.session
-            && app.settings.get().restore_tabs
-        {
+        let restore_all = app.settings.get().restore_tabs;
+        if let Some(session) = &app.session {
             let Session { tabs, active: last } = session.saved();
+            let tabs = tabs.iter().filter(|tab| restore_all || tab.pinned);
             // An empty tab is of no use next to the addresses to open.
-            if urls.is_empty() || tabs.iter().any(|tab| !tab.url.is_empty()) {
-                app.tabs = tabs.iter().map(|tab| app.factory.restore(tab)).collect();
+            if urls.is_empty() || tabs.clone().any(|tab| !tab.url.is_empty()) {
+                app.tabs = tabs.map(|tab| app.factory.restore(tab)).collect();
                 active = *last;
             }
         }
@@ -773,7 +790,7 @@ impl App {
         #[cfg(windows)]
         left.into_iter().for_each(reopen::Left::delete);
         if urls.is_empty() {
-            if app.tabs.is_empty() {
+            if app.tabs.is_empty() || !restore_all {
                 app.open_tab(Some(START))?;
                 app.focus_address()?;
             } else {
@@ -869,11 +886,11 @@ impl App {
         Ok(())
     }
 
-    /// Whether the active tab shows the start page and nothing else before.
+    /// Whether the active tab shows the start page and nothing else before, and is not pinned.
     fn is_new_tab(&self) -> wry::Result<bool> {
         let tab = &self.tabs[self.active];
         let page = tab.webview();
-        let is_start = tab.url == START && tab.pending.is_none();
+        let is_start = tab.url == START && tab.pending.is_none() && !tab.pinned;
         Ok(is_start && !page.can_go_back()? && !page.can_go_forward()?)
     }
 
@@ -916,15 +933,31 @@ impl App {
         self.render()
     }
 
-    /// Moves a tab to another place, or to the end if there is no such place.
+    fn pinned_count(&self) -> usize {
+        self.tabs.iter().filter(|tab| tab.pinned).count()
+    }
+
+    /// The place closest to this one where a tab can be inserted, as pinned tabs stay in front.
+    fn allowed_place(&self, index: usize, pinned: bool) -> usize {
+        let first_other = self.pinned_count();
+        if pinned { index.min(first_other) } else { index.clamp(first_other, self.tabs.len()) }
+    }
+
+    /// Moves a tab to another place, or as close to it as possible.
     fn move_tab(&mut self, from: usize, to: usize) -> wry::Result<()> {
-        let to = to.min(self.tabs.len() - 1);
-        if from == to {
-            return Ok(());
-        }
         let active = self.tabs[self.active].id;
         let tab = self.tabs.remove(from);
+        let to = self.allowed_place(to, tab.pinned);
         self.tabs.insert(to, tab);
+        self.active = self.position(active).expect("the active tab is still there");
+        if from == to { Ok(()) } else { self.render() }
+    }
+
+    fn toggle_pin(&mut self, index: usize) -> wry::Result<()> {
+        let active = self.tabs[self.active].id;
+        let mut tab = self.tabs.remove(index);
+        tab.pinned = !tab.pinned;
+        self.tabs.insert(self.pinned_count(), tab);
         self.active = self.position(active).expect("the active tab is still there");
         self.render()
     }
@@ -956,10 +989,11 @@ impl App {
         Ok(())
     }
 
-    /// The other tabs, or only those to the right.
+    /// The other tabs that are not pinned, or only those to the right.
     fn others(&self, id: TabId, only_right: bool) -> Vec<TabId> {
         let first = self.position(id).filter(|_| only_right).unwrap_or(0);
-        self.tabs[first..].iter().map(|tab| tab.id).filter(|other| *other != id).collect()
+        let others = self.tabs[first..].iter().filter(|tab| tab.id != id && !tab.pinned);
+        others.map(|tab| tab.id).collect()
     }
 
     fn show_tab_menu(&self, index: usize) {
@@ -967,9 +1001,11 @@ impl App {
         let entry = |text, enabled, command| Some(MenuEntry { text, enabled, command });
         let id = tab.id;
         let mute = if tab.muted { "Unmute tab" } else { "Mute tab" };
+        let pin = if tab.pinned { "Unpin tab" } else { "Pin tab" };
         self.factory.host.show_menu(
             &self.factory.window,
             vec![
+                entry(pin, tab.pinned || tab.save().is_some(), Command::TogglePin(id)),
                 entry("Duplicate tab", tab.save().is_some(), Command::DuplicateTab(Some(id))),
                 entry(mute, tab.page.is_some(), Command::ToggleMute(Some(id))),
                 None,
@@ -1531,8 +1567,9 @@ impl App {
             UserEvent::EngineCrashed => {
                 // Another window may have changed this.
                 self.settings.reload();
-                let restored = self.session.is_some() && self.settings.get().restore_tabs;
-                let tabs = self.tabs.iter().filter(|_| !restored).filter_map(Tab::save);
+                let restores_all = self.settings.get().restore_tabs;
+                let is_restored = |tab: &Tab| self.session.is_some() && (restores_all || tab.pinned);
+                let tabs = self.tabs.iter().filter(|tab| !is_restored(tab)).filter_map(Tab::save);
                 self.reopen =
                     Some(tabs.map(|tab| tab.url).filter(|url| !url.is_empty()).collect());
                 return Ok(false);
@@ -1661,7 +1698,7 @@ impl App {
             Command::CloseActiveTab => return self.close_for_user(self.active),
             Command::ReopenTab => {
                 if let Some(ClosedTab { index, tab }) = self.closed_tabs.pop() {
-                    let index = index.min(count);
+                    let index = self.allowed_place(index, tab.pinned);
                     self.tabs.insert(index, self.factory.restore(&tab));
                     if index <= self.active {
                         self.active += 1;
@@ -1673,11 +1710,17 @@ impl App {
                 if let Some(index) = id.map_or(Some(self.active), |id| self.position(id))
                     && let Some(tab) = self.tabs[index].save()
                 {
-                    self.tabs.insert(index + 1, self.factory.restore(&tab));
-                    if index < self.active {
+                    let copy = self.allowed_place(index + 1, false);
+                    self.tabs.insert(copy, self.factory.restore(&SavedTab { pinned: false, ..tab }));
+                    if copy <= self.active {
                         self.active += 1;
                     }
-                    self.select(index + 1)?;
+                    self.select(copy)?;
+                }
+            }
+            Command::TogglePin(id) => {
+                if let Some(index) = self.position(id) {
+                    self.toggle_pin(index)?;
                 }
             }
             Command::CloseOtherTabs(id) => self.close_many(&self.others(id, false), id)?,
@@ -1828,7 +1871,7 @@ impl App {
                 let (ids, open): (Vec<TabId>, Vec<Bookmark>) = others
                     .filter_map(|(_, tab)| Some((tab.id, tab.save()?)))
                     .filter(|(_, tab)| !tab.url.is_empty())
-                    .map(|(id, SavedTab { url, title })| (id, Bookmark { title, url }))
+                    .map(|(id, SavedTab { url, title, .. })| (id, Bookmark { title, url }))
                     .unzip();
                 let pages = self.history.suggest(&input, self.bookmarks.list().iter().chain(&open));
                 let suggested = |page: Bookmark| match history::find_tab(&input, &page.url, &open) {
@@ -1952,12 +1995,13 @@ impl App {
             tabs: self
                 .tabs
                 .iter()
-                .map(|&Tab { id, ref title, loading, playing, muted, .. }| ShellTab {
-                    id,
-                    title,
-                    loading,
-                    playing,
-                    muted,
+                .map(|tab| ShellTab {
+                    id: tab.id,
+                    title: &tab.title,
+                    loading: tab.loading,
+                    playing: tab.playing,
+                    muted: tab.muted,
+                    pinned: tab.pinned.then(|| tab.letter()),
                 })
                 .collect(),
             active: tab.id,

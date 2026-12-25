@@ -61,6 +61,10 @@
   .tab button svg { width: 12px; height: 12px; }
   .tab:has(.sound:not([hidden])) { min-width: 96px; }
   .tab .sound { margin-right: -4px; }
+  .tab.pinned { flex: none; width: 44px; min-width: 44px; padding: 0; justify-content: center; font-weight: 600; }
+  .tab.pinned span { flex: none; }
+  .tab.pinned .close, .tab.pinned.loading span { display: none; }
+  .tab.pinned:has(.sound:not([hidden])) { width: 64px; min-width: 64px; }
   .tab .sound svg { width: 14px; height: 14px; }
   .tab.loading::before {
     content: ""; flex: none; width: 12px; height: 12px; border-radius: 50%;
@@ -212,7 +216,7 @@
   </fieldset>
   <div id="more" hidden>
     <h2>Startup</h2>
-    <p>Ferrium can bring back the tabs you had open, or start with an empty one.</p>
+    <p>Ferrium can bring back the tabs you had open, or start with an empty one. Pinned tabs always come back.</p>
     <label><input id="restoreTabs" type="checkbox">Reopen the tabs of the last time</label>
     <h2>Cookies and site data</h2>
     <p id="kept"></p>
@@ -279,6 +283,7 @@
     tab.role = "tab";
     const title = document.createElement("span");
     const close = document.createElement("button");
+    close.className = "close";
     close.title = hint("Close tab", "Ctrl+W", "⌘W");
     close.ariaLabel = "Close tab";
     close.innerHTML = '<svg viewBox="0 0 16 16"><path d="m3 3 10 10M13 3 3 13"/></svg>';
@@ -292,7 +297,10 @@
       if (event.button === 0 && !isButton(event)) send("selectTab", id);
       if (event.button === 1) event.preventDefault();
     };
-    tab.onmouseup = event => { if (event.button === 1) send("closeTab", id); };
+    tab.onmouseup = event => {
+      // Pinned tabs stay when somebody clicks them by mistake.
+      if (event.button === 1 && !tab.classList.contains("pinned")) send("closeTab", id);
+    };
     tab.oncontextmenu = () => send("showTabMenu", id);
     tab.onpointerdown = event => {
       if (event.button === 0 && !isButton(event)) {
@@ -357,13 +365,15 @@
     for (const [id, tab] of tabs) {
       if (!open.has(id)) { tab.remove(); tabs.delete(id); }
     }
-    for (const [index, { id, title, loading, playing, muted }] of next.tabs.entries()) {
+    for (const [index, { id, title, loading, playing, muted, pinned }] of next.tabs.entries()) {
       const tab = tabs.get(id) ?? createTab(id);
       const place = $("tabs").children[index];
       if (place !== tab) $("tabs").insertBefore(tab, place);
       const text = title || "New tab";
-      tab.firstChild.textContent = text;
+      tab.firstChild.textContent = pinned ?? text;
       tab.title = text;
+      tab.ariaLabel = pinned === null ? null : `${text}, pinned`;
+      tab.classList.toggle("pinned", pinned !== null);
       tab.ariaSelected = String(id === next.active);
       tab.tabIndex = id === next.active ? 0 : -1;
       tab.classList.toggle("loading", loading);
