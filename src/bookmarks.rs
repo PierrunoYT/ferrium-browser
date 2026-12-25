@@ -56,9 +56,17 @@ impl Bookmarks {
         })
     }
 
-    /// Adds bookmarks from a file of another browser. Returns how many were new.
-    pub fn import(&mut self, bookmarks: Vec<Bookmark>) -> io::Result<usize> {
-        let mut added = 0;
+    /// Takes over what another running Ferrium has changed.
+    pub fn reload(&mut self) -> io::Result<()> {
+        let _lock = lock(&self.path)?;
+        self.list = read(&self.path)?;
+        Ok(())
+    }
+
+    /// Adds bookmarks from a file of another browser. Returns how many Ferrium can open, and how many of these
+    /// were new.
+    pub fn import(&mut self, bookmarks: Vec<Bookmark>) -> io::Result<(usize, usize)> {
+        let (mut usable, mut added) = (0, 0);
         self.change(|list| {
             let before = list.len();
             let mut known: HashSet<String> = list.iter().map(|bookmark| bookmark.url.clone()).collect();
@@ -66,6 +74,7 @@ impl Bookmarks {
                 // Other browsers also keep scripts and pages of their own as bookmarks.
                 let url = Url::parse(&url).ok().filter(|url| matches!(url.scheme(), "http" | "https" | "file"));
                 let Some(url) = url.map(|url| without_password(url.as_str()).into_owned()) else { continue };
+                usable += 1;
                 if known.insert(url.clone()) {
                     let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
                     list.push(Bookmark { title: if title.is_empty() { url.clone() } else { title }, url });
@@ -73,7 +82,7 @@ impl Bookmarks {
             }
             added = list.len() - before;
         })?;
-        Ok(added)
+        Ok((usable, added))
     }
 
     /// The file with bookmarks that all browsers can import.
@@ -141,7 +150,8 @@ mod tests {
             new("Settings", "chrome://settings"),
             new("Broken", "no address"),
         ];
-        assert_eq!(bookmarks.import(file).unwrap(), 2);
+        assert_eq!(bookmarks.import(file).unwrap(), (5, 2));
+        assert_eq!(bookmarks.import(vec![new("Settings", "chrome://settings")]).unwrap(), (0, 0));
         let titles: Vec<&str> = bookmarks.list().iter().map(|bookmark| &*bookmark.title).collect();
         assert_eq!(titles, ["a", "B <b> & c", "http://c.test/"]);
         let html = bookmarks.to_html();
@@ -160,10 +170,13 @@ mod tests {
         assert_eq!(one.list(), [bookmark("a"), bookmark("b")]);
         one.remove("https://a.test/").unwrap();
         assert_eq!(Bookmarks::open(&folder).list(), [bookmark("b")]);
+        two.reload().unwrap();
+        assert_eq!(two.list(), [bookmark("b")]);
 
         let file = folder.join("bookmarks.json");
         fs::write(&file, "[{").unwrap();
         assert!(one.add(bookmark("c")).is_err());
+        assert!(one.reload().is_err());
         assert_eq!(fs::read_to_string(&file).unwrap(), "[{");
         fs::remove_dir_all(folder).unwrap();
     }

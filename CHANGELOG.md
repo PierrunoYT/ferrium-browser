@@ -11,6 +11,8 @@ Notable changes to Ferrium are listed here. The format follows
 - Changed settings, rules and filter lists reach the other open windows when you go back to them. A filter list
   that you removed in one window no longer comes back from another, and open start pages use the new search engine.
 - Private windows, and windows that do not look for new versions, no longer read the settings all the time.
+- Exported bookmarks include those that you added in another window.
+- Importing a file without usable bookmarks no longer says that you already have them.
 
 ## [0.5.0] - 2026-12-25
 

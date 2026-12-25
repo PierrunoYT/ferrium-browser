@@ -1234,29 +1234,31 @@ impl App {
     }
 
     fn import_bookmarks(&mut self, new: Vec<Bookmark>) -> wry::Result<()> {
-        let (found, mut added) = (new.len(), None);
+        let mut imported = None;
         self.change_bookmarks(|bookmarks| {
-            added = Some(bookmarks.import(new)?);
+            imported = Some(bookmarks.import(new)?);
             Ok(())
         })?;
-        let Some(added) = added else { return Ok(()) };
+        let Some((usable, added)) = imported else { return Ok(()) };
         self.call_shell("refreshPanel", &())?;
-        self.notify(&match (found, added) {
-            (0, _) => "This file has no bookmarks".to_owned(),
+        self.notify(&match (usable, added) {
+            (0, _) => "This file has no bookmarks that Ferrium can open".to_owned(),
             (_, 0) => "You already have these bookmarks".to_owned(),
             (_, 1) => "Added 1 bookmark".to_owned(),
             _ => format!("Added {added} bookmarks"),
         })
     }
 
-    fn export_bookmarks(&self) -> wry::Result<()> {
+    fn export_bookmarks(&mut self) -> wry::Result<()> {
+        // Rather no file than one without the bookmarks from another window.
+        let current = self.bookmarks.reload();
         let save = |folder: std::path::PathBuf| {
             std::fs::create_dir_all(&folder)?;
             let file = profile::write_new(&folder.join("Ferrium bookmarks.html"), self.bookmarks.to_html().as_bytes())?;
             Ok::<_, std::io::Error>(file.file_name().unwrap_or_default().to_string_lossy().into_owned())
         };
         let folder = platform::downloads_dir().ok_or_else(|| std::io::Error::other("there is no folder"));
-        match folder.and_then(save) {
+        match current.and(folder).and_then(save) {
             Ok(name) => self.notify(&format!("Saved \"{name}\" in your downloads")),
             Err(error) => {
                 eprintln!("ferrium: cannot export the bookmarks: {error}");
