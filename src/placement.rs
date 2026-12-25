@@ -15,8 +15,8 @@ use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use crate::profile::{read_json, replace_file};
 
 pub const MIN_SIZE: LogicalSize<f64> = LogicalSize::new(480.0, 320.0);
-/// How much of the top of the window has to be on a screen, in physical pixels, so that the user can move it.
-const VISIBLE_WIDTH: i64 = 120;
+/// How much of the top of the window has to be on a screen, in logical pixels, so that the user can move it.
+const VISIBLE_WIDTH: f64 = 120.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -48,12 +48,13 @@ impl Placement {
         let (x, y) = self.position?;
         let (left, top) = (i64::from(x), i64::from(y));
         let is_reachable = |(corner, size, scale): (PhysicalPosition<i32>, PhysicalSize<u32>, f64)| {
-            let right = left + (self.size().width * scale) as i64;
+            let scaled = |length: f64| (length * scale) as i64;
+            let right = left + scaled(self.size().width);
             let (screen_left, screen_top) = (i64::from(corner.x), i64::from(corner.y));
             let shown = right.min(screen_left + i64::from(size.width)) - left.max(screen_left);
             // Windows counts an invisible edge, which is above the screen if the window touches its top.
             let from_top = top - screen_top;
-            shown >= VISIBLE_WIDTH && (-16..i64::from(size.height) - 32).contains(&from_top)
+            shown >= scaled(VISIBLE_WIDTH) && (scaled(-16.0)..i64::from(size.height) - scaled(32.0)).contains(&from_top)
         };
         screens.into_iter().any(is_reachable).then_some(PhysicalPosition::new(x, y))
     }

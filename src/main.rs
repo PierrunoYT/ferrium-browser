@@ -65,6 +65,9 @@ const SHELL_HEIGHT: f64 = 82.0;
 /// How long new titles wait, so that a page that changes its title all the time cannot keep Ferrium busy.
 const TITLE_REST: Duration = Duration::from_millis(100);
 const MAX_TITLE: usize = 300;
+/// Ferrium gives up when the toolbar crashes this many times, each time soon after the last one.
+const MAX_SHELL_CRASHES: u32 = 4;
+const SHELL_CRASH_REST: Duration = Duration::from_secs(10);
 /// How long to tell which site has gone fullscreen, and the height of that note in logical pixels.
 const FULLSCREEN_NOTE: Duration = Duration::from_secs(4);
 const FULLSCREEN_NOTE_HEIGHT: f64 = 44.0;
@@ -686,6 +689,8 @@ struct App {
     reopen: Option<Vec<String>>,
     /// Whether the toolbar has the keyboard, rather than the page.
     shell_focused: Rc<Cell<bool>>,
+    /// How many times the toolbar has crashed in a row, and when it did last.
+    shell_crashes: (u32, Instant),
 }
 
 impl App {
@@ -725,7 +730,9 @@ impl App {
             if let Some(position) = position {
                 window.set_outer_position(position);
             }
-            window.set_maximized(placement.maximized && session.is_some());
+            if placement.maximized && session.is_some() {
+                window.set_maximized(true);
+            }
         }
         let proxy = event_loop.create_proxy();
         let shell_focused = Rc::new(Cell::new(false));
@@ -806,6 +813,7 @@ impl App {
             #[cfg(windows)]
             reopen: None,
             shell_focused,
+            shell_crashes: (0, Instant::now()),
         };
         #[cfg(windows)]
         let left = if private { Vec::new() } else { reopen::left(platform::data_dir().as_deref()) };
@@ -1661,6 +1669,13 @@ impl App {
                 }
             }
             UserEvent::ShellCrashed => {
+                let (count, last) = self.shell_crashes;
+                let count = if last.elapsed() < SHELL_CRASH_REST { count + 1 } else { 1 };
+                self.shell_crashes = (count, Instant::now());
+                if count == MAX_SHELL_CRASHES {
+                    platform::show_error("The toolbar keeps crashing, so Ferrium has to close.");
+                    return Ok(false);
+                }
                 self.factory.shell.load_html(SHELL_PAGE)?;
                 self.suggestions_height = 0.0;
                 self.hide_panel()?;

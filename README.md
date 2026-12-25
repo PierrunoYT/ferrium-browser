@@ -38,7 +38,8 @@ Ferrium is one of the open-source desktop apps from [Pierruno](https://pierruno.
   reopens your tabs when it starts, unless you turn that off in the settings, and brings back a tab you
   closed. The address bar finds open tabs and switches to them.
   A speaker marks the tabs that play sound, and mutes them when you click it. Right-click a tab for more, such as
-  closing all others, or pinning it: it then stays small and in front, and comes back at every start.
+  closing all others, or pinning it: it then stays small and in front, and comes back at every start. If several
+  windows are open, only the first one keeps its tabs, so only that one can pin them.
 - **One box for addresses and searches.** Type an address to open it, or anything else to search the web
   with DuckDuckGo, or with Bing, Brave Search, Ecosia, Google, Qwant or Startpage if you choose one in the
   settings. `@bing ferrets` searches with Bing just once, and the other names work the same way.
@@ -50,7 +51,7 @@ Ferrium is one of the open-source desktop apps from [Pierruno](https://pierruno.
   in the settings. Links in other programs then open as tabs.
 - **Downloads.** A list shows the downloads of the window and opens their folder.
 - **History.** Ferrium keeps the pages you visit, on your computer only, and suggests them while you type an
-  address. You can search the history, remove single pages or clear it.
+  address. You can search the history, remove single pages or clear it, which also forgets the sizes of sites.
 - **Cookies.** The settings have a button that deletes the cookies and everything else that websites keep.
 - **Private windows.** When you close one, Ferrium forgets its pages, cookies and logins. Bookmarks, downloads
   and changed settings stay. Websites and your network still see your visits.
@@ -60,7 +61,8 @@ Ferrium is one of the open-source desktop apps from [Pierruno](https://pierruno.
 - **A start page of its own.** New tabs open a simple page with a search box, without loading a website.
 - **Sign-in popups that work.** Popups open as tabs and stay connected to the page that opened them.
   Popups you did not click for are blocked.
-- **Zoom.** Make a site larger or smaller, and Ferrium keeps its size. The address bar shows it.
+- **Zoom.** Make a site larger or smaller, and Ferrium keeps its size, except in private windows. The address bar
+  shows it.
 - **Fullscreen.** For videos and for the whole browser.
 - **Security.** Pages loaded over plain HTTP are marked "Not secure". Websites have to ask before they
   use the camera, microphone or location. On Windows, Microsoft Defender SmartScreen stays on.

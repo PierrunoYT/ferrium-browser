@@ -32,10 +32,10 @@ pub fn is_normal(zoom: f64) -> bool {
     (zoom - 1.0).abs() < TOLERANCE
 }
 
-/// What shares a zoom level with this address: the host, or the kind of address if there is none.
+/// What shares a zoom level with this address: the host, or the kind of address if there is none, such as `file:`.
 fn site(url: &str) -> Option<String> {
     let url = url::Url::parse(url).ok()?;
-    Some(url.host_str().unwrap_or(url.scheme()).to_owned())
+    Some(url.host_str().map_or_else(|| format!("{}:", url.scheme()), str::to_owned))
 }
 
 pub fn same_site(url: &str, other: &str) -> bool {
@@ -94,9 +94,10 @@ impl ZoomLevels {
     /// The names of the sites tell where the user has been. A private window deletes them, too, as it does with
     /// the history.
     pub fn clear(&mut self) -> io::Result<()> {
-        self.levels.clear();
         let _lock = lock(&self.path)?;
-        replace_file(&self.path, b"{}")
+        replace_file(&self.path, b"{}")?;
+        self.levels.clear();
+        Ok(())
     }
 
     fn change(&mut self, change: impl FnOnce(&mut BTreeMap<String, f64>)) -> io::Result<()> {
@@ -105,9 +106,11 @@ impl ZoomLevels {
             return Ok(());
         }
         let _lock = lock(&self.path)?;
-        self.reload();
-        change(&mut self.levels);
-        replace_file(&self.path, &serde_json::to_vec(&self.levels)?)
+        let mut levels = read_json(&self.path)?.unwrap_or_default();
+        change(&mut levels);
+        replace_file(&self.path, &serde_json::to_vec(&levels)?)?;
+        self.levels = levels;
+        Ok(())
     }
 }
 
@@ -156,6 +159,7 @@ mod tests {
     #[test]
     fn files_and_the_start_page_have_their_own_level() {
         assert!(same_site("file:///a.html", "file:///b/c.html"));
+        assert!(!same_site("file:///a.html", "http://file/"));
         assert!(!same_site("file:///a.html", crate::START));
         assert!(!same_site("https://a.test/", "https://b.test/"));
     }

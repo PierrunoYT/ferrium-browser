@@ -327,6 +327,9 @@ impl Host {
     pub fn show_menu(&self, window: &Window, entries: Vec<Option<MenuEntry>>) {
         let Some(window) = window.gtk_window().window() else { return };
         let Some(mouse) = window.display().default_seat().and_then(|seat| seat.pointer()) else { return };
+        if let Some(old) = self.menu.take() {
+            old.popdown();
+        }
         let menu = gtk::Menu::new();
         for entry in entries {
             let Some(MenuEntry { text, enabled, command }) = entry else {
