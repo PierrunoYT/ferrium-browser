@@ -340,6 +340,11 @@ pub fn choose_download_path(path: &mut PathBuf) {
     }
 }
 
+pub fn show_in_folder(file: &Path) -> Result<(), Box<dyn Error>> {
+    let folder = gio::File::for_path(file.parent().ok_or("the file has no folder")?);
+    Ok(gio::AppInfo::launch_default_for_uri(&folder.uri(), None::<&gio::AppLaunchContext>)?)
+}
+
 pub fn downloads_dir() -> Option<PathBuf> {
     glib::user_special_dir(UserDirectory::Downloads)
         .or_else(|| env::home_dir().map(|home| home.join("Downloads")))

@@ -11,6 +11,8 @@ mod address;
 mod blocker;
 mod bookmarks;
 mod directives;
+#[cfg(not(windows))]
+mod downloads;
 mod engine;
 mod history;
 mod platform;
@@ -132,6 +134,9 @@ enum Command {
     ExportBookmarks,
     /// Whether to look for new versions of Ferrium.
     CheckVersion(bool),
+    /// Shows a downloaded file in its folder.
+    #[cfg(not(windows))]
+    ShowDownload(std::path::PathBuf),
     /// Opens the page with the latest version.
     ShowNewVersion,
     OpenInNewTab(String),
@@ -183,6 +188,7 @@ struct SuggestedPage {
 enum Panel {
     Bookmarks,
     History,
+    Downloads,
     AdBlocking,
     Settings,
 }
@@ -233,6 +239,7 @@ struct PanelItem<'a> {
     url: &'a str,
     /// The last visit, in seconds since 1970.
     time: Option<u64>,
+    note: Option<&'static str>,
 }
 
 enum UserEvent {
@@ -275,8 +282,12 @@ enum UserEvent {
     /// The main process of WebView2 crashed, which closed every webview.
     #[cfg(windows)]
     EngineCrashed,
-    /// The file name of a finished download, or `None` if it failed.
-    Downloaded(Option<String>),
+    /// The download from this address has ended.
+    #[cfg(not(windows))]
+    Downloaded { url: String, path: Option<std::path::PathBuf>, success: bool },
+    /// A download goes to this file.
+    #[cfg(not(windows))]
+    DownloadStarted(String, std::path::PathBuf),
     /// A page asks for a popup, which needs a tab.
     #[cfg(windows)]
     NewWindow(platform::PopupRequest),
@@ -485,7 +496,7 @@ impl TabFactory {
     ) -> wry::Result<Page> {
         let titles = self.proxy.clone();
         let mut context = self.context.borrow_mut();
-        let mut builder = WebViewBuilder::new_with_web_context(&mut context)
+        let builder = WebViewBuilder::new_with_web_context(&mut context)
             .with_devtools(true)
             .with_hotkeys_zoom(true)
             .with_autoplay(false)
@@ -494,9 +505,9 @@ impl TabFactory {
                 let _ = titles.send_event(UserEvent::Title(id, title));
             });
         #[cfg(not(windows))]
-        {
+        let builder = {
             let factory = self.clone();
-            builder = builder.with_new_window_req_handler(move |url, features| {
+            builder.with_new_window_req_handler(move |url, features| {
                 let page = platform::opening_page(&features.opener);
                 if page.is_some_and(|page| factory.blocker.blocks_popup(&page, &url)) {
                     return wry::NewWindowResponse::Deny;
@@ -512,11 +523,10 @@ impl TabFactory {
                         wry::NewWindowResponse::Deny
                     }
                 }
-            });
-        }
-        if cfg!(target_os = "macos") {
-            builder = with_downloads(builder, &self.proxy);
-        }
+            })
+        };
+        #[cfg(target_os = "macos")]
+        let builder = with_downloads(builder, &self.proxy);
         let webview = self.host.build_tab(&self.window, &self.shell, builder, opener)?;
         let hooks = platform::attach_tab(&webview, id, &self.proxy, &self.blocker)?;
         // Only now, so that nothing of the first page gets past the ad blocker.
@@ -535,40 +545,26 @@ impl TabFactory {
 }
 
 /// Saves downloads to the Downloads folder. On Windows, WebView2 does this and shows its own list.
+#[cfg(not(windows))]
 fn with_downloads<'a>(
     builder: WebViewBuilder<'a>,
     proxy: &EventLoopProxy<UserEvent>,
 ) -> WebViewBuilder<'a> {
-    let proxy = proxy.clone();
-    // On macOS, a finished download only comes with its URL.
-    let names = Rc::new(RefCell::new(Vec::<(String, String)>::new()));
-    let started = names.clone();
+    let (started, finished) = (proxy.clone(), proxy.clone());
     builder
         .with_download_started_handler(move |url, path| {
             platform::choose_download_path(path);
-            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            started.borrow_mut().push((url, name));
+            // WebKit does not create a missing folder. If this fails, so does the download, which is shown.
+            if let Some(folder) = path.parent() {
+                let _ = std::fs::create_dir_all(folder);
+            }
+            let _ = started.send_event(UserEvent::DownloadStarted(url, path.clone()));
             true
         })
-        .with_download_completed_handler(move |url, _, success| {
-            let name = finished_download(&mut names.borrow_mut(), &url);
-            let _ = proxy.send_event(UserEvent::Downloaded(success.then_some(name)));
+        // On macOS, a finished download only comes with its URL.
+        .with_download_completed_handler(move |url, path, success| {
+            let _ = finished.send_event(UserEvent::Downloaded { url, path, success });
         })
-}
-
-/// Removes a download from the running ones, given as URL and file name, and returns its name. Among
-/// several from the same URL nobody can tell which one finished, so those lose their names.
-fn finished_download(running: &mut Vec<(String, String)>, url: &str) -> String {
-    let Some(index) = running.iter().position(|(started, _)| started == url) else {
-        return "file".into();
-    };
-    let (_, name) = running.remove(index);
-    let mut others = running.iter_mut().filter(|(started, _)| started == url).peekable();
-    if others.peek().is_none() {
-        return name;
-    }
-    others.for_each(|(_, name)| *name = "file".into());
-    "file".into()
 }
 
 struct App {
@@ -585,6 +581,8 @@ struct App {
     history: History,
     settings: SettingsFile,
     latest: LatestVersion,
+    #[cfg(not(windows))]
+    downloads: downloads::Downloads,
     /// Covers the page while it is shown.
     panel: Option<Panel>,
     picker: Option<Picker>,
@@ -667,6 +665,8 @@ impl App {
             history: History::open(&folder),
             settings: SettingsFile::open(&folder),
             latest: LatestVersion::open(&folder),
+            #[cfg(not(windows))]
+            downloads: Default::default(),
             panel: None,
             picker: None,
             suggestions_height: 0.0,
@@ -954,24 +954,51 @@ impl App {
     fn fill_panel(&self, query: &str) -> wry::Result<()> {
         let search = Search::new(query);
         let allowed_sites;
+        #[cfg(not(windows))]
+        let downloads: Vec<(String, String, Option<&str>)>;
         let items: Vec<PanelItem> = match self.panel {
             Some(Panel::Bookmarks) => self
                 .bookmarks
                 .list()
                 .iter()
                 .filter(|bookmark| search.matches(&bookmark.title, &bookmark.url))
-                .map(|Bookmark { title, url }| PanelItem { title, url, time: None })
+                .map(|Bookmark { title, url }| PanelItem { title, url, time: None, note: None })
                 .collect(),
             Some(Panel::History) => self
                 .history
                 .search(&search)
                 .take(MAX_SHOWN_PAGES)
-                .map(|page| PanelItem { title: &page.title, url: &page.url, time: Some(page.time) })
+                .map(|page| {
+                    let time = Some(page.time);
+                    PanelItem { title: &page.title, url: &page.url, time, note: None }
+                })
                 .collect(),
+            #[cfg(not(windows))]
+            Some(Panel::Downloads) => {
+                downloads = self
+                    .downloads
+                    .list()
+                    .map(|download| {
+                        let note = match download.state {
+                            downloads::State::Running => Some("Downloading"),
+                            downloads::State::Done => None,
+                            downloads::State::Failed => Some("Failed"),
+                        };
+                        (download.name(), download.path.to_string_lossy().into_owned(), note)
+                    })
+                    .collect();
+                let items = downloads.iter().filter(|(name, path, _)| search.matches(name, path));
+                items
+                    .map(|(title, url, note)| PanelItem { title, url, time: None, note: *note })
+                    .collect()
+            }
+            // `TogglePanel` shows the list of WebView2 instead.
+            #[cfg(windows)]
+            Some(Panel::Downloads) => return Ok(()),
             Some(Panel::AdBlocking) => {
                 allowed_sites = self.factory.blocker.allowed_sites();
                 let sites = allowed_sites.iter().filter(|site| search.matches(site, ""));
-                sites.map(|site| PanelItem { title: site, url: site, time: None }).collect()
+                sites.map(|site| PanelItem { title: site, url: site, time: None, note: None }).collect()
             }
             Some(Panel::Settings) | None => return Ok(()),
         };
@@ -1299,10 +1326,19 @@ impl App {
                     Some(tabs.map(|tab| tab.url).filter(|url| !url.is_empty()).collect());
                 return Ok(false);
             }
-            UserEvent::Downloaded(name) => {
+            #[cfg(not(windows))]
+            UserEvent::DownloadStarted(url, path) => {
+                self.downloads.start(url, path);
+                self.refresh_downloads()?;
+            }
+            #[cfg(not(windows))]
+            UserEvent::Downloaded { url, path, success } => {
+                let name = self.downloads.finish(&url, path.as_deref(), success);
+                self.refresh_downloads()?;
                 self.notify(&match name {
+                    _ if !success => "Download failed".to_owned(),
                     Some(name) => format!("Downloaded {name}"),
-                    None => "Download failed".to_owned(),
+                    None => "Downloaded file".to_owned(),
                 })?;
             }
             #[cfg(windows)]
@@ -1456,6 +1492,13 @@ impl App {
                     self.call_shell("refreshPanel", &())?;
                 }
             }
+            #[cfg(windows)]
+            Command::TogglePanel(Panel::Downloads) => {
+                self.hide_panel()?;
+                if platform::show_downloads(self.tabs[self.active].webview()).is_err() {
+                    self.notify("Your WebView2 Runtime is too old to show the downloads")?;
+                }
+            }
             Command::TogglePanel(panel) if self.panel == Some(panel) => self.hide_panel()?,
             Command::TogglePanel(panel) => self.show_panel(panel)?,
             Command::HidePanel => self.hide_panel()?,
@@ -1464,8 +1507,21 @@ impl App {
                 Some(Panel::Bookmarks) => self.change_bookmarks(|bookmarks| bookmarks.remove(&url))?,
                 Some(Panel::History) => self.change_history(|history| history.remove(&url))?,
                 Some(Panel::AdBlocking) => self.change_blocking(self.factory.blocker.remove_site(&url))?,
+                #[cfg(not(windows))]
+                Some(Panel::Downloads) => self.downloads.remove(url.as_ref()),
+                #[cfg(windows)]
+                Some(Panel::Downloads) => {}
                 Some(Panel::Settings) | None => {}
             },
+            #[cfg(not(windows))]
+            Command::ShowDownload(path) => {
+                if !path.exists() {
+                    self.notify("This file is not there anymore")?;
+                } else if let Err(error) = platform::show_in_folder(&path) {
+                    eprintln!("ferrium: cannot show {}: {error}", path.display());
+                    self.notify("Could not show the file")?;
+                }
+            }
             Command::ToggleBlocking => {
                 let blocker = &self.factory.blocker;
                 if let Some(url) = self.tabs[self.active].lasting_url() {
@@ -1568,6 +1624,11 @@ impl App {
             }
         }
         Ok(true)
+    }
+
+    #[cfg(not(windows))]
+    fn refresh_downloads(&self) -> wry::Result<()> {
+        if self.panel == Some(Panel::Downloads) { self.call_shell("refreshPanel", &()) } else { Ok(()) }
     }
 
     fn zoom(&mut self, change: impl Fn(f64) -> f64) -> wry::Result<()> {
@@ -1808,18 +1869,3 @@ fn main() {
     });
 }
 
-#[cfg(test)]
-mod tests {
-    use super::finished_download;
-
-    #[test]
-    fn names_only_downloads_it_can_tell_apart() {
-        let entry = |url: &str, name: &str| (url.to_owned(), name.to_owned());
-        let mut running = vec![entry("a", "1.pdf"), entry("b", "2.pdf"), entry("a", "3.pdf")];
-        assert_eq!(finished_download(&mut running, "b"), "2.pdf");
-        assert_eq!(finished_download(&mut running, "a"), "file");
-        assert_eq!(finished_download(&mut running, "a"), "file");
-        assert!(running.is_empty());
-        assert_eq!(finished_download(&mut running, "a"), "file");
-    }
-}

@@ -9,7 +9,7 @@ use std::{
     env,
     error::Error,
     ffi::c_void,
-    path::PathBuf,
+    path::{Path, PathBuf},
     ptr::{self, NonNull},
     rc::Rc,
 };
@@ -92,6 +92,11 @@ pub fn profile_dir() -> Option<PathBuf> {
 
 /// wry picks the Downloads folder.
 pub fn choose_download_path(_path: &mut PathBuf) {}
+
+pub fn show_in_folder(file: &Path) -> Result<(), Box<dyn Error>> {
+    let shown = std::process::Command::new("/usr/bin/open").arg("-R").arg(file).status()?.success();
+    if shown { Ok(()) } else { Err("the Finder did not show it".into()) }
+}
 
 pub fn downloads_dir() -> Option<PathBuf> {
     Some(env::home_dir()?.join("Downloads"))
@@ -285,6 +290,12 @@ fn menu(commands: &mut Vec<(MenuId, Command)>) -> muda::Result<Menu> {
             &item("Forward", cmd, Code::BracketRight, Command::Forward),
             &separator(),
             &item("Show History", cmd, Code::KeyY, Command::TogglePanel(Panel::History)),
+            &item(
+                "Show Downloads",
+                cmd | Modifiers::ALT,
+                Code::KeyL,
+                Command::TogglePanel(Panel::Downloads),
+            ),
         ],
     )?;
     let bookmarks = Submenu::with_items(

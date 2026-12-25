@@ -151,8 +151,10 @@ pub fn data_dir() -> Option<PathBuf> {
     Some(PathBuf::from(env::var_os("LOCALAPPDATA")?).join("Ferrium"))
 }
 
-/// WebView2 saves downloads itself.
-pub fn choose_download_path(_path: &mut PathBuf) {}
+/// Shows the list that WebView2 keeps, next to the page.
+pub fn show_downloads(tab: &WebView) -> wry::Result<()> {
+    Ok(unsafe { tab.webview().cast::<ICoreWebView2_9>()?.OpenDefaultDownloadDialog() }?)
+}
 
 pub fn downloads_dir() -> Option<PathBuf> {
     let folder = unsafe { SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None) }.ok()?;

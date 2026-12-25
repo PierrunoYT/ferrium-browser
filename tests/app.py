@@ -96,6 +96,14 @@ class Server(BaseHTTPRequestHandler):
             self.send_header("Location", query["to"])
             self.end_headers()
             return
+        if name == "file":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", f'attachment; filename="{query["name"]}"')
+            self.send_header("Content-Length", "4")
+            self.end_headers()
+            self.wfile.write(b"data")
+            return
         content = ""
         if "link" in query:
             target = f' target="{query["target"]}"' if "target" in query else ""
@@ -228,9 +236,11 @@ class App:
                    "reload": 'keystroke "r"', "close tab": 'keystroke "w"', "quit": 'keystroke "q"',
                    "new tab": 'keystroke "t"', "first tab": 'keystroke "1"', "second tab": 'keystroke "2"',
                    "last tab": 'keystroke "9"', "settings": 'keystroke ","', "move left": "key code 116", "move right": "key code 121",
-                   "mute": 'keystroke "m"', "private window": 'keystroke "n"'}[action]
+                   "mute": 'keystroke "m"', "private window": 'keystroke "n"',
+                   "downloads": 'keystroke "l"'}[action]
             held = ("{control down, shift down}" if action.startswith("move")
                     else "{command down, shift down}" if action == "private window"
+                    else "{command down, option down}" if action == "downloads"
                     else "control down" if action == "mute" else "command down")
             self.script(f"{key} using {held}")
         else:
@@ -238,7 +248,8 @@ class App:
                                       "reload": "F5", "close tab": "ctrl+w", "new tab": "ctrl+t",
                                       "first tab": "ctrl+1", "second tab": "ctrl+2", "last tab": "ctrl+9",
                                       "settings": "ctrl+comma", "move left": "ctrl+shift+Prior", "move right": "ctrl+shift+Next",
-                                      "mute": "ctrl+m", "private window": "ctrl+shift+n"}[action])
+                                      "mute": "ctrl+m", "private window": "ctrl+shift+n",
+                                      "downloads": "ctrl+j"}[action])
 
     def arrow_down(self):
         self.script("key code 125") if MAC else output("xdotool", "key", "Down")
@@ -662,6 +673,24 @@ def test_forgets_private_windows():
     known = [name for name in names if name in saved("history.jsonl") + saved("session.json")]
     check(known == names[:2], f"Ferrium remembers {known}")
     app.start()
+
+
+def test_downloads_files():
+    app.go(url("a", "before"))
+    wait_title("before")
+    # The home folder is only another one on macOS.
+    folder = (app.home if MAC else Path.home()) / "Downloads"
+    name = f"ferrium-test-{os.getpid()}.bin"
+    app.go(url("a", "file", name=name))
+    try:
+        wait_for("the file was not saved", lambda: (folder / name).exists() and (folder / name).read_bytes() == b"data")
+    finally:
+        (folder / name).unlink(missing_ok=True)
+    app.press("downloads")
+    time.sleep(1)
+    app.screenshot("downloads")
+    app.press("downloads")
+    wait_title("before")
 
 
 def test_opens_a_private_window():

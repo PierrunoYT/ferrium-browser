@@ -196,6 +196,7 @@
     <div>
       <button id="bookmarks">Bookmarks</button>
       <button id="history">History</button>
+      <button id="downloads">Downloads</button>
       <button id="adBlocking">Ad blocking</button>
       <button id="settings">Settings</button>
     </div>
@@ -252,6 +253,7 @@
   const panels = {
     bookmarks: "No bookmarks yet. The star in the address bar adds the page you are on.",
     history: "No visited pages yet.",
+    downloads: "No downloads in this window yet.",
     adBlocking: "None yet. The shield in the address bar allows ads on the site you are on.",
     settings: "",
   };
@@ -450,20 +452,25 @@
   }
 
   const dates = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
-  function createItem({ title, url, time }) {
+  function createItem({ title, url, time, note }) {
     const item = document.createElement("li");
     const open = document.createElement("button");
     open.className = "open";
     open.title = url;
-    const lines = [title || url, time ? `${dates.format(time * 1000)} · ${url}` : url];
+    const lines = [title || url, [note, time && dates.format(time * 1000), url].filter(Boolean).join(" · ")];
     for (const text of new Set(lines)) {
       const line = document.createElement("span");
       line.textContent = text;
       open.append(line);
     }
-    open.onclick = event => send(event.ctrlKey || event.metaKey ? "openInNewTab" : "navigate", url);
-    open.onmousedown = event => { if (event.button === 1) event.preventDefault(); };
-    open.onauxclick = event => { if (event.button === 1) send("openInNewTab", url); };
+    if (shownPanel === "downloads") {
+      open.title = `Show in folder: ${url}`;
+      open.onclick = () => send("showDownload", url);
+    } else {
+      open.onclick = event => send(event.ctrlKey || event.metaKey ? "openInNewTab" : "navigate", url);
+      open.onmousedown = event => { if (event.button === 1) event.preventDefault(); };
+      open.onauxclick = event => { if (event.button === 1) send("openInNewTab", url); };
+    }
     const remove = document.createElement("button");
     remove.title = remove.ariaLabel = "Remove";
     remove.innerHTML = '<svg viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></svg>';
@@ -621,6 +628,7 @@
   $("settings").title = hint("Settings", "Ctrl+,", "⌘,");
   $("bookmarks").title = hint("Bookmarks", "Ctrl+Shift+O", "⌥⌘B");
   $("history").title = hint("History", "Ctrl+H", "⌘Y");
+  $("downloads").title = hint("Downloads", "Ctrl+J", "⌥⌘L");
 
   $("previous").title = hint("Previous match", "Shift+F3", "⇧⌘G");
   $("next").title = hint("Next match", "F3", "⌘G");
