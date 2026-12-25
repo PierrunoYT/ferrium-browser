@@ -211,6 +211,9 @@
     <div></div>
   </fieldset>
   <div id="more" hidden>
+    <h2>Startup</h2>
+    <p>Ferrium can bring back the tabs you had open, or start with an empty one.</p>
+    <label><input id="restoreTabs" type="checkbox">Reopen the tabs of the last time</label>
     <h2>Private windows</h2>
     <p>Ferrium forgets their pages, cookies and logins when you close them. Bookmarks, downloads and changed settings stay.</p>
     <button id="openPrivate" class="text">New private window</button>
@@ -427,9 +430,10 @@
     if (panel) $("search").focus();
   }
 
-  window.showSettings = ({ version, check_version, search, engines }) => {
+  window.showSettings = ({ version, check_version, restore_tabs, search, engines }) => {
     $("version").textContent = version;
     $("checkVersion").checked = check_version;
+    $("restoreTabs").checked = restore_tabs;
     $("engines").querySelector("div").replaceChildren(...engines.map(([id, name]) => {
       const label = document.createElement("label");
       const choice = document.createElement("input");
@@ -649,6 +653,7 @@
   $("openPrivate").onclick = () => send("newPrivateWindow");
   $("update").onclick = () => send("showNewVersion");
   $("checkVersion").onchange = event => send("checkVersion", event.target.checked);
+  $("restoreTabs").onchange = event => send("restoreTabs", event.target.checked);
   $("becomeDefault").onclick = () => send("becomeDefaultBrowser");
   $("export").onclick = () => send("exportBookmarks");
   $("import").onclick = () => $("file").click();

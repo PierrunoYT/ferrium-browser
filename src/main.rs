@@ -138,6 +138,8 @@ enum Command {
     ExportBookmarks,
     /// Whether to look for new versions of Ferrium.
     CheckVersion(bool),
+    /// Whether to open the tabs of the last time at the start.
+    RestoreTabs(bool),
     /// Has the system open links with Ferrium.
     BecomeDefaultBrowser,
     /// Shows a downloaded file in its folder.
@@ -204,6 +206,7 @@ enum Panel {
 struct ShellSettings {
     version: &'static str,
     check_version: bool,
+    restore_tabs: bool,
     search: SearchEngine,
     /// All search engines with their names.
     engines: [(SearchEngine, &'static str); SearchEngine::ALL.len()],
@@ -715,7 +718,9 @@ impl App {
         let urls: Vec<String> =
             arguments.into_iter().filter_map(|argument| address::resolve(&argument, engine)).collect();
         let mut active = 0;
-        if let Some(session) = &app.session {
+        if let Some(session) = &app.session
+            && app.settings.get().restore_tabs
+        {
             let Session { tabs, active: last } = session.saved();
             // An empty tab is of no use next to the addresses to open.
             if urls.is_empty() || tabs.iter().any(|tab| !tab.url.is_empty()) {
@@ -917,8 +922,9 @@ impl App {
 
     fn show_settings(&self) -> wry::Result<()> {
         let engines = SearchEngine::ALL.map(|engine| (engine, engine.name()));
-        let Settings { search, check_version } = self.settings.get();
-        let settings = ShellSettings { version: version::CURRENT, check_version, search, engines };
+        let Settings { search, check_version, restore_tabs } = self.settings.get();
+        let version = version::CURRENT;
+        let settings = ShellSettings { version, check_version, restore_tabs, search, engines };
         self.call_shell("showSettings", &settings)
     }
 
@@ -1184,13 +1190,19 @@ impl App {
         self.render()
     }
 
-    /// Also brings the start pages up to date.
-    fn set_search_engine(&mut self, engine: SearchEngine) -> wry::Result<()> {
-        if let Err(error) = self.settings.change(|settings| settings.search = engine) {
+    /// Shows the settings as they were if the change cannot be saved.
+    fn change_settings(&mut self, change: impl FnOnce(&mut Settings)) -> wry::Result<()> {
+        if let Err(error) = self.settings.change(change) {
             eprintln!("ferrium: cannot save the settings: {error}");
             self.show_settings()?;
-            return self.notify("Could not save the settings");
+            self.notify("Could not save the settings")?;
         }
+        Ok(())
+    }
+
+    /// Also brings the start pages up to date.
+    fn set_search_engine(&mut self, engine: SearchEngine) -> wry::Result<()> {
+        self.change_settings(|settings| settings.search = engine)?;
         for tab in &self.tabs {
             self.fill_start_page(tab)?;
         }
@@ -1383,7 +1395,9 @@ impl App {
             }
             #[cfg(windows)]
             UserEvent::EngineCrashed => {
-                let restored = self.session.is_some();
+                // Another window may have changed this.
+                self.settings.reload();
+                let restored = self.session.is_some() && self.settings.get().restore_tabs;
                 let tabs = self.tabs.iter().filter(|_| !restored).filter_map(Tab::save);
                 self.reopen =
                     Some(tabs.map(|tab| tab.url).filter(|url| !url.is_empty()).collect());
@@ -1646,12 +1660,11 @@ impl App {
             Command::ImportBookmarks(bookmarks) => self.import_bookmarks(bookmarks)?,
             Command::ExportBookmarks => self.export_bookmarks()?,
             Command::CheckVersion(check) => {
-                if let Err(error) = self.settings.change(|settings| settings.check_version = check) {
-                    eprintln!("ferrium: cannot save the settings: {error}");
-                    self.show_settings()?;
-                    self.notify("Could not save the settings")?;
-                }
+                self.change_settings(|settings| settings.check_version = check)?;
                 self.render()?;
+            }
+            Command::RestoreTabs(restore) => {
+                self.change_settings(|settings| settings.restore_tabs = restore)?;
             }
             Command::ShowNewVersion => self.open_tab(Some(version::DOWNLOAD_PAGE))?,
             Command::ClearHistory => {

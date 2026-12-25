@@ -78,11 +78,13 @@ pub struct Settings {
     pub search: SearchEngine,
     /// Whether to look for new versions of Ferrium.
     pub check_version: bool,
+    /// Whether to open the tabs of the last time at the start.
+    pub restore_tabs: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { search: SearchEngine::default(), check_version: true }
+        Self { search: SearchEngine::default(), check_version: true, restore_tabs: true }
     }
 }
 
