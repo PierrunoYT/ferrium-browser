@@ -267,12 +267,14 @@ class App:
         time.sleep(1)
         # The keyboard starts at the chosen search engine. On macOS, it only goes to text fields.
         steps, y = {"restore tabs": (1, 520), "delete site data": (2, 621)}[name]
-        left, top, *_ = self.bounds()
+        left, top, width, _ = self.bounds()
+        # The settings are in the middle, and at most 800 wide.
+        left += max(24, (width - 800) // 2)
         for _ in range(0 if MAC else steps):
             output("xdotool", "key", "Tab")
             time.sleep(0.2)
         for _ in range(times):
-            self.click(left + 180, top + y) if MAC else output("xdotool", "key", "space")
+            self.click(left + 68, top + y) if MAC else output("xdotool", "key", "space")
             time.sleep(0.5)
         self.screenshot(name.replace(" ", "_"))
 
@@ -295,6 +297,24 @@ class App:
             values = dict(line.split("=") for line in lines)
             numbers = [values[name] for name in ("X", "Y", "WIDTH", "HEIGHT")]
         return [int(number) for number in numbers]
+
+    def place(self, x, y, width, height):
+        """Moves the window and changes its size."""
+        if MAC:
+            self.script(f"set position of window 1 to {{{x}, {y}}}\nset size of window 1 to {{{width}, {height}}}")
+        else:
+            window = self.window()
+            output("xdotool", "windowmove", window, str(x), str(y), "windowsize", window, str(width), str(height))
+
+    def processes_of_pages(self):
+        """The processes of WebKitGTK that show the toolbar and the pages."""
+        lines = [line.split(None, 2) for line in output("ps", "-eo", "pid=,ppid=,args=").split("\n")]
+        family = {str(self.process.pid)}
+        # A parent can come after its children.
+        for _ in range(10):
+            family |= {pid for pid, parent, _ in lines if parent in family}
+        return [int(pid) for pid, _, program in lines
+                if pid in family and program.split()[0].endswith("/WebKitWebProcess")]
 
     def click(self, x, y):
         if MAC:
@@ -734,6 +754,37 @@ def test_starts_without_the_last_tabs():
     time.sleep(0.5)
     check(app.title().startswith("New tab"), "a tab of the last time came back")
     app.start_anew()
+
+
+def test_opens_the_window_where_it_was():
+    app.start_anew()
+    app.place(90, 70, 900, 620)
+    wait_for("the window did not move", lambda: app.bounds() == [90, 70, 900, 620])
+    wait_for("the place was not saved", lambda: "[900.0,620.0]" in saved("window.json") or MAC)
+    time.sleep(1.5)
+    app.stop()
+    app.start()
+    wait_title("home")
+    wait_for("the window is somewhere else", lambda: app.bounds() == [90, 70, 900, 620])
+    app.start_anew()
+
+
+def test_survives_crashed_pages():
+    if MAC:
+        # The processes of WebKit do not belong to Ferrium there.
+        return
+    app.go(url("a", "fragile"))
+    wait_title("fragile")
+    processes = wait_for("there are no processes of pages", app.processes_of_pages)
+    for process in processes:
+        os.kill(process, signal.SIGKILL)
+    wait_title(f"a.{DOMAIN}")
+    app.press("reload")
+    wait_title("fragile")
+    # The toolbar was gone, too.
+    time.sleep(1)
+    app.go(url("a", "after"))
+    wait_title("after")
 
 
 def test_opens_links_of_other_programs_in_a_tab():

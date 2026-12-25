@@ -46,11 +46,12 @@ use tao::{
 };
 use wry::{
     NewWindowOpener, NewWindowResponse, PermissionResponse, WebView, WebViewBuilder,
-    WebViewBuilderExtMacos, WebViewExtMacOS,
+    WebViewBuilderExtDarwin, WebViewBuilderExtMacos, WebViewExtMacOS,
 };
 
 use super::{
     bounds::{page_bounds, shell_bounds},
+    error_page,
     rules::{
         Installation, NamedRules, PreparedList, TabScripts, Verdict, direction, judge_page, new_scripts,
         open_from_page,
@@ -123,6 +124,7 @@ pub struct Host {
     /// Removed from the menu bar when dropped.
     _menu: Menu,
     commands: RefCell<Vec<(MenuId, Command)>>,
+    proxy: EventLoopProxy<UserEvent>,
     shell_focused: Rc<Cell<bool>>,
     focus: OnceCell<Retained<FocusObserver>>,
     /// Where the websites in a private window keep their data, in memory. wry would give each tab its own, so
@@ -133,7 +135,7 @@ pub struct Host {
 impl Host {
     pub fn new(
         _window: &Window,
-        _proxy: &EventLoopProxy<UserEvent>,
+        proxy: &EventLoopProxy<UserEvent>,
         shell_focused: &Rc<Cell<bool>>,
         private: bool,
     ) -> Result<Self, Box<dyn Error>> {
@@ -147,6 +149,7 @@ impl Host {
         Ok(Self {
             _menu: menu,
             commands: RefCell::new(commands),
+            proxy: proxy.clone(),
             shell_focused: shell_focused.clone(),
             focus: OnceCell::new(),
             private_data: private.then(|| unsafe { WKWebsiteDataStore::nonPersistentDataStore(mtm) }),
@@ -154,7 +157,13 @@ impl Host {
     }
 
     pub fn build_shell(&self, window: &Window, builder: WebViewBuilder) -> wry::Result<WebView> {
-        let shell = builder.with_bounds(shell_bounds(window)).build_as_child(window)?;
+        let proxy = self.proxy.clone();
+        let shell = builder
+            .with_on_web_content_process_terminate_handler(move || {
+                let _ = proxy.send_event(UserEvent::ShellCrashed);
+            })
+            .with_bounds(shell_bounds(window))
+            .build_as_child(window)?;
         let mtm = MainThreadMarker::new().ok_or(wry::Error::NotMainThread)?;
         let webview: Retained<WKWebView> = Retained::into_super(shell.webview());
         self.focus.get_or_init(|| FocusObserver::new(mtm, webview, self.shell_focused.clone()));
@@ -977,10 +986,7 @@ impl NavigationDelegate {
 /// Keeps the address, so that reloading tries it again.
 fn show_page_error(webview: &WKWebView, address: &NSURL, reason: &str) {
     let host = address.host().map(|host| host.to_string()).unwrap_or_default();
-    let escape = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;");
-    let html = include_str!("error.html")
-        .replace("{host}", &escape(&host))
-        .replace("{reason}", &escape(reason));
+    let html = error_page(&host, reason);
     let request = NSURLRequest::requestWithURL(address);
     unsafe {
         webview.loadSimulatedRequest_responseHTMLString(&request, &NSString::from_str(&html))

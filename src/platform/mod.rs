@@ -39,6 +39,13 @@ pub use bounds::layout;
 #[cfg(not(target_os = "macos"))]
 pub use data_dir as profile_dir;
 
+/// What a tab shows in place of a page that failed. WebView2 has its own.
+#[cfg(not(windows))]
+fn error_page(host: &str, reason: &str) -> String {
+    let escape = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;");
+    include_str!("error.html").replace("{host}", &escape(host)).replace("{reason}", &escape(reason))
+}
+
 /// Deletes the cookies, other data and cache of all websites.
 #[cfg(not(windows))]
 pub fn clear_site_data(tab: &wry::WebView) -> wry::Result<()> {

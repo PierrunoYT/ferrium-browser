@@ -44,6 +44,7 @@ use wry::{
 };
 
 use super::{
+    error_page,
     rules::{
         Installation, NamedRules, PreparedList, TabScripts, Verdict, direction, judge_page, new_scripts,
         open_from_page,
@@ -259,6 +260,7 @@ pub fn enable_sandbox(builder: WebViewBuilder) -> Result<(), Box<dyn Error>> {
 pub struct Host {
     shell: gtk::Box,
     pages: gtk::Box,
+    proxy: EventLoopProxy<UserEvent>,
 }
 
 impl Host {
@@ -281,6 +283,7 @@ impl Host {
         content.pack_start(&overlay, true, true, 0);
         overlay.show_all();
 
+        let host = Self { shell, pages, proxy: proxy.clone() };
         // The window sees keys before the webview that has the keyboard.
         let proxy = proxy.clone();
         window.gtk_window().connect_key_press_event(move |_, event| {
@@ -298,11 +301,16 @@ impl Host {
                 None => Propagation::Proceed,
             }
         });
-        Ok(Self { shell, pages })
+        Ok(host)
     }
 
     pub fn build_shell(&self, _window: &Window, builder: WebViewBuilder) -> wry::Result<WebView> {
-        builder.build_gtk(&self.shell)
+        let shell = builder.build_gtk(&self.shell)?;
+        let proxy = self.proxy.clone();
+        shell.webview().connect_web_process_terminated(move |_, _| {
+            let _ = proxy.send_event(UserEvent::ShellCrashed);
+        });
+        Ok(shell)
     }
 
     pub fn build_tab(
@@ -492,6 +500,13 @@ pub fn attach_tab(
         let _ = events.send_event(UserEvent::Failed(id, url.to_owned()));
         // WebKitGTK shows the error.
         false
+    });
+    webview.connect_web_process_terminated(|webview, _| {
+        // Keeps the address, so that reloading tries it again.
+        let Some(url) = webview.uri() else { return };
+        let page = url::Url::parse(&url).ok();
+        let host = page.as_ref().and_then(|page| page.host_str()).unwrap_or_default();
+        webview.load_alternate_html(&error_page(host, "The page crashed."), &url, Some(&url));
     });
     if let Some(history) = webview.back_forward_list() {
         let changed = sender(UserEvent::Changed);

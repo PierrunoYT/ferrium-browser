@@ -205,6 +205,7 @@ cargo test
 | `src/session.rs` | Keeping the open tabs for the next start |
 | `src/bookmarks.rs` | Bookmarks |
 | `src/history.rs` | Visited pages, and suggestions for the address bar |
+| `src/placement.rs` | Keeping the size and place of the window |
 | `src/settings.rs` | Settings, such as the search engine |
 | `src/version.rs` | Looking for a new version |
 | `src/downloads.rs` | The list of downloads on macOS and Linux |

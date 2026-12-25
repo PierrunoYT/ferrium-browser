@@ -4,6 +4,17 @@ Notable changes to Ferrium are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Ferrium opens its window where it was, with the same size.
+
+### Fixed
+
+- On Linux, a page that crashes shows an error, and reloading brings it back. Before, it stayed empty.
+- On macOS and Linux, the toolbar comes back after it crashed.
+
 ## [0.5.1] - 2026-12-25
 
 ### Fixed

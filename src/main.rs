@@ -17,6 +17,7 @@ mod engine;
 #[cfg(not(target_os = "macos"))]
 mod handover;
 mod history;
+mod placement;
 mod platform;
 mod profile;
 #[cfg(windows)]
@@ -38,6 +39,7 @@ use std::{
 use blocker::Blocker;
 use bookmarks::{Bookmark, Bookmarks};
 use history::History;
+use placement::{Placement, PlacementFile};
 use profile::Search;
 use serde::{Deserialize, Serialize};
 use session::{SavedTab, Session, SessionFile};
@@ -45,7 +47,6 @@ use settings::{SearchEngine, Settings, SettingsFile};
 use start::START;
 use version::LatestVersion;
 use tao::{
-    dpi::LogicalSize,
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy},
     window::{Fullscreen, Window, WindowBuilder},
@@ -62,6 +63,8 @@ const SHELL_HEIGHT: f64 = 82.0;
 const ZOOM_STEP: f64 = 1.1;
 /// How often to look for settings that another window has changed, besides when the user comes back to this one.
 const SETTINGS_CHECK: Duration = Duration::from_secs(60 * 60);
+/// How long the window has to rest before its size and place are saved.
+const PLACEMENT_REST: Duration = Duration::from_secs(1);
 /// How many closed tabs can be reopened.
 const MAX_CLOSED_TABS: usize = 25;
 /// The argument that opens a private window.
@@ -289,7 +292,6 @@ enum UserEvent {
     Fullscreen(TabId, bool),
     Closed(TabId),
     /// The process that draws the toolbar crashed.
-    #[cfg(windows)]
     ShellCrashed,
     /// The main process of WebView2 crashed, which closed every webview.
     #[cfg(windows)]
@@ -592,6 +594,11 @@ struct App {
     /// `None` if another running Ferrium keeps its tabs there, if the profile cannot be written, or if the
     /// window is private.
     session: Option<SessionFile>,
+    /// Only the window that keeps its tabs saves this.
+    placement_file: PlacementFile,
+    placement: Placement,
+    /// When to save the placement, after the window has moved or changed its size.
+    placement_due: Option<Instant>,
     bookmarks: Bookmarks,
     history: History,
     settings: SettingsFile,
@@ -624,11 +631,34 @@ impl App {
         let (private, arguments) = arguments();
         let folder = platform::profile_dir().ok_or("the folder for the browser profile is unknown")?;
         let blocker = Rc::new(Blocker::open(&folder));
-        let window = WindowBuilder::new()
+        let session = if private { Ok(None) } else { SessionFile::open(&folder) };
+        let session = session.unwrap_or_else(|error| {
+            eprintln!("ferrium: cannot save the open tabs: {error}");
+            None
+        });
+        let placement_file = PlacementFile::open(&folder);
+        let placement = placement_file.saved();
+        let mut window = WindowBuilder::new()
             .with_title("Ferrium")
-            .with_inner_size(LogicalSize::new(1280.0, 800.0))
-            .with_min_inner_size(LogicalSize::new(480.0, 320.0));
+            .with_inner_size(placement.size())
+            .with_min_inner_size(placement::MIN_SIZE);
+        // Other windows would cover the first one exactly.
+        let screens = event_loop.available_monitors().map(|screen| (screen.position(), screen.size()));
+        let position = placement.position_on(screens).filter(|_| session.is_some());
+        if let Some(position) = position {
+            window = window.with_position(position);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let window = window.with_maximized(placement.maximized && session.is_some());
         let window = platform::with_icon(window, event_loop)?.build(event_loop)?;
+        #[cfg(target_os = "macos")]
+        {
+            // `with_position` leaves out the title bar, so the window would move up at every start.
+            if let Some(position) = position {
+                window.set_outer_position(position);
+            }
+            window.set_maximized(placement.maximized && session.is_some());
+        }
         let proxy = event_loop.create_proxy();
         let shell_focused = Rc::new(Cell::new(false));
 
@@ -663,11 +693,6 @@ impl App {
                 }
             });
         let shell = host.build_shell(&window, shell)?;
-        let session = if private { Ok(None) } else { SessionFile::open(&folder) };
-        let session = session.unwrap_or_else(|error| {
-            eprintln!("ferrium: cannot save the open tabs: {error}");
-            None
-        });
         let bookmarks = Bookmarks::open(&folder);
         if let Some(list) = blocker.first_list() {
             platform::install_list(&blocker, list, &proxy);
@@ -678,6 +703,9 @@ impl App {
             closed_tabs: Vec::new(),
             private,
             session,
+            placement_file,
+            placement,
+            placement_due: None,
             history: History::open(&folder),
             settings: SettingsFile::open(&folder),
             next_settings_check: Instant::now() + SETTINGS_CHECK,
@@ -774,6 +802,28 @@ impl App {
         let tabs = self.tabs.iter().filter_map(Tab::save).collect();
         if let Err(error) = file.save(Session { tabs, active }, closing) {
             eprintln!("ferrium: cannot save the open tabs: {error}");
+        }
+    }
+
+    /// Keeps the size and place of the window for the next start.
+    fn save_placement(&mut self) {
+        self.placement_due = None;
+        let window = &self.factory.window;
+        if self.session.is_none()
+            || window.is_minimized()
+            || self.is_fullscreen()
+            || window.fullscreen().is_some()
+        {
+            return;
+        }
+        self.placement.maximized = window.is_maximized();
+        if !self.placement.maximized {
+            let size = window.inner_size().to_logical(window.scale_factor());
+            self.placement.size = (size.width, size.height);
+            self.placement.position = window.outer_position().ok().map(|place| (place.x, place.y));
+        }
+        if let Err(error) = self.placement_file.save(self.placement) {
+            eprintln!("ferrium: cannot save the size of the window: {error}");
         }
     }
 
@@ -1137,6 +1187,11 @@ impl App {
             eprintln!("ferrium: {error}");
         }
         let mut next = self.update_blocker().min(self.next_settings_check);
+        match self.placement_due {
+            Some(due) if due <= Instant::now() => self.save_placement(),
+            Some(due) => next = next.min(due),
+            None => {}
+        }
         if self.checks_version() {
             let (next_check, checked) = self.latest.update();
             next = next.min(next_check);
@@ -1409,7 +1464,6 @@ impl App {
                     return self.close(index);
                 }
             }
-            #[cfg(windows)]
             UserEvent::ShellCrashed => {
                 self.factory.shell.load_html(SHELL_PAGE)?;
                 self.suggestions_height = 0.0;
@@ -1858,6 +1912,9 @@ impl App {
         if matches!(event, WindowEvent::Focused(true)) {
             self.reload_settings()?;
         }
+        if matches!(event, WindowEvent::Resized(_) | WindowEvent::Moved(_)) {
+            self.placement_due = Some(Instant::now() + PLACEMENT_REST);
+        }
         match event {
             WindowEvent::Resized(_) => self.layout(),
             // macOS and GTK return the keyboard to the right webview themselves.
@@ -1991,6 +2048,7 @@ fn main() {
             Ok(true) => {}
             Ok(false) => {
                 browser.save_session(true);
+                browser.save_placement();
                 // The event loop exits the process without dropping its state, and the engines need
                 // a clean shutdown to save cookies.
                 #[cfg(windows)]
