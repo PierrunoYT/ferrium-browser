@@ -480,6 +480,17 @@ pub fn install_list(blocker: &Rc<Blocker>, list: PreparedList, proxy: &EventLoop
     }
 }
 
+/// Deletes compiled rules. Tabs that still use them keep them.
+pub fn remove_rules(names: &[String]) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let Some(store) = (unsafe { WKContentRuleListStore::defaultStore(mtm) }) else { return };
+    let removed = RcBlock::new(|_: *mut NSError| {});
+    for name in names {
+        let name = NSString::from_str(name);
+        unsafe { store.removeContentRuleListForIdentifier_completionHandler(Some(&name), Some(&removed)) };
+    }
+}
+
 /// Blocks ads from now on, if that is wanted on this page.
 pub fn apply_filter(tab: &WebView, hooks: &Hooks, blocker: &Blocker, page: &str) {
     set_filter(&tab.webview(), hooks.id, &hooks.scripts, blocker, page);
@@ -537,10 +548,10 @@ fn add_scripts(webview: &WKWebView, scripts: &TabScripts, blocker: &Blocker, pag
 pub fn find(tab: &WebView, id: TabId, proxy: &EventLoopProxy<UserEvent>, query: &FindQuery) {
     let Some(mtm) = MainThreadMarker::new().filter(|_| !query.text.is_empty()) else { return };
     let webview = tab.webview();
-    let proxy = proxy.clone();
+    let (proxy, text) = (proxy.clone(), query.text.clone());
     let found = RcBlock::new(move |result: NonNull<WKFindResult>| {
         let found = unsafe { result.as_ref().matchFound() };
-        let _ = proxy.send_event(UserEvent::Found(id, (!found).then_some(0)));
+        let _ = proxy.send_event(UserEvent::Found(id, (!found).then_some(0), Some(text.clone())));
     });
     unsafe {
         if !query.again {

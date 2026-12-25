@@ -72,8 +72,9 @@ that websites cannot reach them. It is in front of the pages and becomes higher 
   which is too late for the first page of a tab, so `TabBlocker::prepare` waits for them. Do not hold back
   page requests with a deferral of `WebResourceRequested` instead: the tab then hangs.
 - **WebKit accepts at most 150,000 rules at once**, fewer than the lists have. `convert` splits them, and
-  repeats the exceptions, which only work within a part. All sets of rules have the same names in its store,
-  so do not compile new ones before the last have finished: `Blocker::installing` tells.
+  repeats the exceptions, which only work within a part. The names in its store contain the version of the
+  rules, as all running Ferriums share it. Do not compile new ones before the last have finished:
+  `Blocker::installing` tells.
 - **On macOS, a popup needs its own `WKUserContentController`.** It would otherwise share the rules and
   scripts of the page that opens it. On Linux, it always shares them, so `Content` keeps track of the pages.
 - **On macOS, unhandled keys must skip tao's view.** `FocusObserver` in `macos.rs` arranges this. Without

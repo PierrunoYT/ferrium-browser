@@ -56,6 +56,9 @@ const ZOOM_STEP: f64 = 1.1;
 const MAX_CLOSED_TABS: usize = 25;
 /// The argument that opens a private window.
 const PRIVATE: &str = "--private";
+/// The environment variable with the file whose addresses to reopen after a crash.
+#[cfg(windows)]
+const REOPEN: &str = "FERRIUM_REOPEN";
 /// How many visited pages the history shows. Searching finds the others.
 const MAX_SHOWN_PAGES: usize = 500;
 
@@ -244,7 +247,7 @@ enum UserEvent {
     Committed(TabId, String),
     /// How often a page contains the text to find, or `None` if it does but nobody knows how often.
     #[cfg(not(windows))]
-    Found(TabId, Option<u32>),
+    Found(TabId, Option<u32>, Option<String>),
     /// WebKit has loaded the filter lists, or failed to.
     #[cfg(not(windows))]
     FilterChanged {
@@ -440,7 +443,27 @@ impl TabFactory {
         id
     }
 
+    #[cfg(windows)]
     fn build_page(
+        self: &Rc<Self>,
+        id: TabId,
+        url: Option<&str>,
+        opener: Option<platform::Opener>,
+    ) -> wry::Result<Page> {
+        platform::retry(|| self.try_build_page(id, url, opener), |error| error)
+    }
+
+    #[cfg(not(windows))]
+    fn build_page(
+        self: &Rc<Self>,
+        id: TabId,
+        url: Option<&str>,
+        opener: Option<platform::Opener>,
+    ) -> wry::Result<Page> {
+        self.try_build_page(id, url, opener)
+    }
+
+    fn try_build_page(
         self: &Rc<Self>,
         id: TabId,
         url: Option<&str>,
@@ -651,9 +674,12 @@ impl App {
             shell_focused,
         };
         #[cfg(windows)]
-        let reopen = reopen_file().filter(|_| !private);
+        let reopen = if private { Vec::new() } else { reopen_files() };
         #[cfg(windows)]
-        let reopen = reopen.and_then(|file| Some((std::fs::read_to_string(&file).ok()?, file)));
+        let reopen: Vec<_> = reopen
+            .into_iter()
+            .filter_map(|file| Some((std::fs::read_to_string(&file).ok()?, file)))
+            .collect();
         #[cfg(windows)]
         let arguments = arguments
             .into_iter()
@@ -674,7 +700,7 @@ impl App {
             app.open_tab(Some(url))?;
         }
         #[cfg(windows)]
-        if let Some((_, file)) = reopen {
+        for (_, file) in reopen {
             let _ = std::fs::remove_file(file);
         }
         if urls.is_empty() {
@@ -1153,9 +1179,9 @@ impl App {
                 }
             }
             #[cfg(not(windows))]
-            UserEvent::Found(id, matches) => {
+            UserEvent::Found(id, matches, text) => {
                 if self.tabs[self.active].id == id {
-                    self.call_shell("showMatches", &matches)?;
+                    self.call_shell("showMatches", &(matches, text))?;
                 }
             }
             #[cfg(not(windows))]
@@ -1605,25 +1631,37 @@ fn open_private_window() -> std::io::Result<()> {
     Ok(())
 }
 
-/// The addresses to reopen after a crash if they are not in the session file, one per line. They can be too
-/// long for a command line, and in a file they are not lost if Ferrium fails to start again.
+/// The files with addresses to reopen after a crash that are not in the session file, one per line. Each window
+/// has its own. They can be too long for a command line, and in a file they are not lost if Ferrium fails to
+/// start again: the next one that the user starts opens them.
 #[cfg(windows)]
-fn reopen_file() -> Option<std::path::PathBuf> {
-    Some(platform::data_dir()?.join("reopen.txt"))
+fn reopen_files() -> Vec<std::path::PathBuf> {
+    if let Some(own) = env::var_os(REOPEN) {
+        return vec![own.into()];
+    }
+    let files = platform::data_dir().and_then(|folder| std::fs::read_dir(folder).ok());
+    let files = files.into_iter().flatten().flatten().map(|file| file.path());
+    let is_one = |file: &std::path::PathBuf| {
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        name.starts_with("reopen") && name.ends_with(".txt")
+    };
+    files.filter(is_one).collect()
 }
 
 /// Asks before it starts Ferrium again, so that repeated crashes cannot go on forever.
 #[cfg(windows)]
 fn restart(addresses: &[String]) {
-    let file = reopen_file().filter(|_| !addresses.is_empty());
-    let saved = file.map_or(Ok(()), |file| std::fs::write(file, addresses.join("\n")));
+    let name = format!("reopen-{}.txt", std::process::id());
+    let file = platform::data_dir().unwrap_or_default().join(name);
+    let saved =
+        if addresses.is_empty() { Ok(()) } else { std::fs::write(&file, addresses.join("\n")) };
     platform::show_error(
         "Microsoft Edge WebView2, which displays the pages, stopped working.\n\n\
          Ferrium will start again and reopen your tabs.",
     );
     let started = saved
         .and_then(|()| env::current_exe())
-        .and_then(|program| std::process::Command::new(program).spawn());
+        .and_then(|program| std::process::Command::new(program).env(REOPEN, file).spawn());
     if let Err(error) = started {
         platform::show_error(&format!("Ferrium could not start again.\n\n{error}"));
     }
@@ -1631,7 +1669,11 @@ fn restart(addresses: &[String]) {
 
 fn main() {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
-    let mut app = match App::new(&event_loop) {
+    #[cfg(windows)]
+    let app = platform::retry(|| App::new(&event_loop), |error| &**error);
+    #[cfg(not(windows))]
+    let app = App::new(&event_loop);
+    let mut app = match app {
         Ok(app) => Some(app),
         Err(error) => {
             platform::show_error(&format!(

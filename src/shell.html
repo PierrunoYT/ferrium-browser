@@ -568,9 +568,12 @@
   window.findAgain = backwards => {
     if ($("find").hidden) send("showFind"); else find(backwards, true);
   };
-  window.showMatches = count => {
+  window.showMatches = ([count, text]) => {
+    const { value } = $("needle");
+    // The answer may be for what the user had typed before. WebKitGTK does not tell, but answers in order.
+    if (!value || (text !== null && text !== value)) return;
     // WebKitGTK only counts the matches of a new search.
-    if (!$("needle").value || (stepping && count !== 0)) return;
+    if (stepping && count !== 0) return;
     $("matches").textContent = count === null ? "" : count === 0 ? "No matches"
       : count === 1 ? "1 match" : count > 1000 ? "Over 1000" : `${count} matches`;
   };

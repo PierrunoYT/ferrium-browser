@@ -26,6 +26,13 @@ Notable changes to Ferrium are listed here. The format follows
 - What you type before the toolbar is ready stays in the address bar.
 - On macOS and Linux, opening the bookmarks, history or settings closes the search in the page.
 - On Windows, a private window opens right after another one crashed.
+- On Windows, Ferrium tries again when WebView2 refuses to open a tab or window for a moment, which happened
+  when several started at once.
+- On Windows, no tabs get lost when WebView2 stops working while several windows are open. Some may come back in
+  another window.
+- On macOS and Linux, several open windows no longer mix up their filter rules.
+- Allowing ads on a site such as `www.co.uk` no longer allows them on all sites that end with `.co.uk`.
+- On macOS, the search in the page no longer shows the result for what you typed before.
 
 ## [0.3.0] - 2026-12-25
 

@@ -23,12 +23,12 @@ use adblock::{
 use serde_json::json;
 use tao::event_loop::EventLoopProxy;
 
-use super::{RuleSet, profile_dir};
+use super::{RuleSet, profile_dir, remove_rules};
 use crate::{
     TabId, UserEvent,
     blocker::{Blocker, ListText, belongs_to, parse_lists},
     engine::{self, PageScript},
-    profile::replace_file,
+    profile::{lock, replace_file},
 };
 
 /// How many rules WebKit accepts at once.
@@ -119,14 +119,16 @@ pub struct NamedRules {
 pub fn prepare_list(lists: Vec<ListText>) -> PreparedList {
     let mut hasher = DefaultHasher::new();
     lists.hash(&mut hasher);
-    let version = format!("{} {:x}", env!("CARGO_PKG_VERSION"), hasher.finish());
+    env!("CARGO_PKG_VERSION").hash(&mut hasher);
+    let version = format!("{:x}", hasher.finish());
     let compiled = version_file().and_then(|file| fs::read_to_string(file).ok()).unwrap_or_default();
     let mut compiled = compiled.lines();
     let rules = if compiled.next() == Some(&version) {
         compiled.map(|name| NamedRules { name: name.to_owned(), json: None }).collect()
     } else {
-        let mut rules = convert(&lists, RuleTypes::NetworkOnly, "blocking", MAX_RULES);
-        rules.extend(convert(&lists, RuleTypes::CosmeticOnly, HIDING, MAX_RULES));
+        // Another running Ferrium may compile other rules into the same store.
+        let mut rules = convert(&lists, RuleTypes::NetworkOnly, &format!("blocking-{version}"), MAX_RULES);
+        rules.extend(convert(&lists, RuleTypes::CosmeticOnly, &format!("{HIDING}-{version}"), MAX_RULES));
         rules
     };
     PreparedList { engine: engine::build(&lists), version, rules }
@@ -270,10 +272,6 @@ impl Installation {
         *blocker.filter.borrow_mut() = Some(Filter { rules: previous, engine });
         blocker.installing.set(true);
         let compiled = rules.iter().all(|rules| rules.json.is_none());
-        if !compiled {
-            // The new rules replace the earlier ones in the store, one after the other.
-            save_compiled("", &[]);
-        }
         let mut installation = Self {
             blocker: blocker.clone(),
             proxy: proxy.clone(),
@@ -311,7 +309,7 @@ impl Installation {
                 filter.rules = std::mem::take(&mut self.rules);
             }
             if !self.compiled {
-                save_compiled(&self.version, &self.names);
+                remove_rules(&save_compiled(&self.version, &self.names));
             }
         } else if self.compiled {
             // The compiled rules are gone or damaged, so make new ones.
@@ -323,13 +321,21 @@ impl Installation {
     }
 }
 
-/// Records which lists WebKit has compiled, and the names of the rules.
-fn save_compiled(version: &str, names: &[String]) {
+/// Records which lists WebKit has compiled, and the names of the rules. Returns the names from before that are
+/// of no use anymore.
+fn save_compiled(version: &str, names: &[String]) -> Vec<String> {
+    let Some(file) = version_file() else { return Vec::new() };
     let content = [&[version.to_owned()], names].concat().join("\n");
-    let saved = version_file().map_or(Ok(()), |file| replace_file(&file, content.as_bytes()));
-    if let Err(error) = saved {
+    let saved = lock(&file).and_then(|_lock| {
+        let before = fs::read_to_string(&file).unwrap_or_default();
+        replace_file(&file, content.as_bytes())?;
+        let before = before.lines().skip(1).map(str::to_owned);
+        Ok(before.filter(|name| !names.contains(name)).collect())
+    });
+    saved.unwrap_or_else(|error| {
         eprintln!("ferrium: cannot save the version of the filter lists: {error}");
-    }
+        Vec::new()
+    })
 }
 
 fn version_file() -> Option<PathBuf> {

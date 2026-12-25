@@ -476,9 +476,9 @@ pub fn attach_tab(
     if let Some(finder) = webview.find_controller() {
         let events = proxy.clone();
         finder.connect_found_text(move |_, matches| {
-            let _ = events.send_event(UserEvent::Found(id, Some(matches)));
+            let _ = events.send_event(UserEvent::Found(id, Some(matches), None));
         });
-        let failed = sender(|id| UserEvent::Found(id, Some(0)));
+        let failed = sender(|id| UserEvent::Found(id, Some(0), None));
         finder.connect_failed_to_find_text(move |_| failed());
     }
     // On `window.close()`, wry destroys the page before any other handler of `close` runs.
@@ -656,6 +656,21 @@ pub fn install_list(blocker: &Rc<Blocker>, list: PreparedList, proxy: &EventLoop
             }
         }
         // Loading and compiling hold the store themselves.
+        glib::gobject_ffi::g_object_unref(store.cast());
+    }
+}
+
+/// Deletes compiled rules. Tabs that still use them keep them.
+pub fn remove_rules(names: &[String]) {
+    let Some(folder) = data_dir().map(|folder| folder.join("filters")) else { return };
+    unsafe {
+        let store = ffi::webkit_user_content_filter_store_new(folder.to_glib_none().0);
+        for name in names {
+            let name = name.to_glib_none();
+            let (cancel, data) = (ptr::null_mut(), ptr::null_mut());
+            ffi::webkit_user_content_filter_store_remove(store, name.0, cancel, None, data);
+        }
+        // Removing holds the store itself.
         glib::gobject_ffi::g_object_unref(store.cast());
     }
 }

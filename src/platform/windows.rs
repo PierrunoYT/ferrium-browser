@@ -12,7 +12,8 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     rc::Rc,
-    time::{Duration, SystemTime},
+    thread,
+    time::{Duration, Instant, SystemTime},
 };
 
 use tao::{
@@ -29,16 +30,20 @@ use webview2_com::{
     take_pwstr,
 };
 use windows::{
-    Win32::Foundation::HWND,
+    Win32::Foundation::{E_INVALIDARG, HWND},
     Win32::UI::{
         Input::KeyboardAndMouse::*,
         WindowsAndMessaging::{
-            MB_ICONERROR, MB_OK, MessageBoxW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+            DestroyWindow, GW_CHILD, GetTopWindow, GetWindow, MB_ICONERROR, MB_OK, MessageBoxW,
+            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
         },
     },
     core::{BOOL, HSTRING, Interface, PWSTR, w},
 };
-use wry::{WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
+use wry::{
+    WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows,
+    raw_window_handle::{HasWindowHandle, RawWindowHandle},
+};
 
 use super::{
     bounds::{page_bounds, shell_bounds},
@@ -55,6 +60,7 @@ const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI";
 const ICON_RESOURCE: u16 = 1;
 
 /// Popups arrive as `UserEvent::NewWindow`, so tabs are never built for an opener here.
+#[derive(Clone, Copy)]
 pub enum Opener {}
 
 pub type Hooks = requests::TabBlocker;
@@ -93,6 +99,47 @@ pub fn load_first(tab: &WebView, hooks: &Hooks, url: &str) -> wry::Result<()> {
     let webview = tab.webview();
     let (target, address) = (webview.clone(), HSTRING::from(url));
     Ok(hooks.prepare(&webview, url, move || unsafe { target.Navigate(&address) })?)
+}
+
+/// Tries again while WebView2 refuses to make a webview. It does that for a moment when several windows start
+/// or close at once, as after a crash. `cause` finds the error itself.
+pub fn retry<T, E>(
+    mut attempt: impl FnMut() -> Result<T, E>,
+    cause: fn(&E) -> &(dyn Error + 'static),
+) -> Result<T, E> {
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        match attempt() {
+            Err(error) if is_refused(cause(&error)) && Instant::now() < end => {
+                eprintln!("ferrium: trying again: {}", cause(&error));
+                thread::sleep(Duration::from_millis(100));
+            }
+            result => return result,
+        }
+    }
+}
+
+fn is_refused(error: &(dyn Error + 'static)) -> bool {
+    use webview2_com::Error::WindowsError;
+    matches!(
+        error.downcast_ref(),
+        Some(wry::Error::WebView2Error(WindowsError(error))) if error.code() == E_INVALIDARG
+    )
+}
+
+/// Removes the empty window that wry leaves in front of the page when WebView2 refuses to make a webview.
+fn remove_empty_container(window: &Window) {
+    let Ok(RawWindowHandle::Win32(handle)) = window.window_handle().map(|handle| handle.as_raw()) else {
+        return;
+    };
+    unsafe {
+        // Those of the toolbar and the other tabs contain a window of WebView2.
+        if let Ok(front) = GetTopWindow(Some(HWND(handle.hwnd.get() as _)))
+            && GetWindow(front, GW_CHILD).is_err()
+        {
+            let _ = DestroyWindow(front);
+        }
+    }
 }
 
 pub fn show_error(message: &str) {
@@ -228,7 +275,7 @@ impl Host {
         if let Some(profile) = &self.private {
             builder = builder.with_incognito(true).with_profile_name(&profile.name);
         }
-        let tab = builder.build_as_child(window)?;
+        let tab = builder.build_as_child(window).inspect_err(|_| remove_empty_container(window))?;
         // With an older runtime, wry makes a normal tab without saying so.
         if self.private.is_some() && !is_private(&tab.webview()).unwrap_or(false) {
             let message = "Private windows need a newer version of the WebView2 Runtime.";
