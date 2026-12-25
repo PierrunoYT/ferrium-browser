@@ -261,17 +261,20 @@ class App:
     def arrow_down(self):
         self.script("key code 125") if MAC else output("xdotool", "key", "Down")
 
-    def press_control(self, steps, times=1):
-        """Presses the control in the settings that is so many steps after the chosen search engine."""
+    def press_control(self, name, times=1):
+        """Presses a control in the settings."""
         self.press("settings")
         time.sleep(1)
-        for _ in range(steps):
-            # On macOS, Tab alone only goes to text fields.
-            self.script("key code 48 using option down") if MAC else output("xdotool", "key", "Tab")
+        # The keyboard starts at the chosen search engine. On macOS, it only goes to text fields.
+        steps, y = {"restore tabs": (1, 520), "delete site data": (2, 621)}[name]
+        left, top, *_ = self.bounds()
+        for _ in range(0 if MAC else steps):
+            output("xdotool", "key", "Tab")
             time.sleep(0.2)
         for _ in range(times):
-            self.script("key code 49") if MAC else output("xdotool", "key", "space")
+            self.click(left + 180, top + y) if MAC else output("xdotool", "key", "space")
             time.sleep(0.5)
+        self.screenshot(name.replace(" ", "_"))
 
     def go(self, address, suggestion=False):
         """Opens an address, or the first suggestion for it."""
@@ -713,16 +716,16 @@ def test_deletes_what_sites_keep():
     wait_title("first")
     requests.clear()
     # The button asks before it does anything.
-    app.press_control(3)
+    app.press_control("delete site data")
     visit_site_that_keeps("second", "first")
-    app.press_control(3, times=2)
+    app.press_control("delete site data", times=2)
     time.sleep(2)
     visit_site_that_keeps("third", None)
 
 
 def test_starts_without_the_last_tabs():
     open_tabs("red", "green")
-    app.press_control(1)
+    app.press_control("restore tabs")
     wait_for("the setting was not saved", lambda: '"restore_tabs": false' in saved("settings.json"))
     app.stop()
     app.start()
