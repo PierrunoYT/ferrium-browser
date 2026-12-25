@@ -4,11 +4,28 @@ Notable changes to Ferrium are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.3.1] - 2026-12-25
 
 ### Changed
 
 - A new logo and app icon.
+
+### Fixed
+
+- On macOS and Linux, exceptions in the filter lists no longer hide harmless parts of other websites. Rules
+  that are only for some kinds of requests, such as sent forms, no longer block others.
+- On Linux, new filter lists work as soon as they are there, rather than when you next use Ferrium.
+- A page that you open with the shield after it was blocked appears in the history.
+- When another window downloads new filter lists, all windows use them.
+- The ad blocker notices more changes on pages that hide or show ads later.
+- Pages that you remove from the history in one window no longer come back from another.
+- If the settings or the open tabs cannot be read, Ferrium no longer replaces them. It keeps a copy of damaged
+  ones.
+- After a full disk, the history no longer loses the next page, too.
+- When something cannot be saved, your new rules stay in the field, and lists show what is really there.
+- What you type before the toolbar is ready stays in the address bar.
+- On macOS and Linux, opening the bookmarks, history or settings closes the search in the page.
+- On Windows, a private window opens right after another one crashed.
 
 ## [0.3.0] - 2026-12-25
 
@@ -118,6 +135,7 @@ First version, for Windows, macOS and Linux.
 - For Debian, Ubuntu and systems based on them, a `.deb` package.
 - A logo and app icon.
 
+[0.3.1]: https://github.com/PierrunoYT/ferrium-browser/releases/tag/v0.3.1
 [0.3.0]: https://github.com/PierrunoYT/ferrium-browser/releases/tag/v0.3.0
 [0.2.0]: https://github.com/PierrunoYT/ferrium-browser/releases/tag/v0.2.0
 [0.1.0]: https://github.com/PierrunoYT/ferrium-browser/releases/tag/v0.1.0
