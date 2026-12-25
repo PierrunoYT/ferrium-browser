@@ -193,6 +193,8 @@ class App:
         for name in LISTS:
             text = RULES if name == LISTS[0] else "! Title: Empty\n"
             (self.profile / "lists" / f"{name}.txt").write_text(text)
+        # As if Ferrium had just asked for the latest version.
+        (self.profile / "latest-version.txt").write_text("0.0.1")
         self.start(url("a", "home"))
         compiled = self.profile / "lists.compiled"
         wait_for("the rules were not compiled", lambda: compiled.exists() and "hiding" in compiled.read_text(), 60)

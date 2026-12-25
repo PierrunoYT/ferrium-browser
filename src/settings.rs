@@ -63,10 +63,18 @@ impl SearchEngine {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
-    #[serde(default)]
     pub search: SearchEngine,
+    /// Whether to look for new versions of Ferrium.
+    pub check_version: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { search: SearchEngine::default(), check_version: true }
+    }
 }
 
 pub struct SettingsFile {
@@ -86,6 +94,13 @@ impl SettingsFile {
 
     pub fn get(&self) -> Settings {
         self.settings
+    }
+
+    /// Another running Ferrium may have changed them.
+    pub fn reload(&mut self) {
+        if let Ok(Some(settings)) = read_json(&self.path) {
+            self.settings = settings;
+        }
     }
 
     pub fn change(&mut self, change: impl FnOnce(&mut Settings)) -> io::Result<()> {

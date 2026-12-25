@@ -18,6 +18,7 @@ mod profile;
 mod session;
 mod settings;
 mod start;
+mod version;
 
 use std::{
     borrow::Cow,
@@ -34,8 +35,9 @@ use history::History;
 use profile::Search;
 use serde::{Deserialize, Serialize};
 use session::{SavedTab, Session, SessionFile};
-use settings::{SearchEngine, SettingsFile};
+use settings::{SearchEngine, Settings, SettingsFile};
 use start::START;
+use version::LatestVersion;
 use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
@@ -124,6 +126,10 @@ enum Command {
     /// Lets the user click an element of the page to hide it from now on, or stops that.
     PickElement,
     SetSearchEngine(SearchEngine),
+    /// Whether to look for new versions of Ferrium.
+    CheckVersion(bool),
+    /// Opens the page with the latest version.
+    ShowNewVersion,
     OpenInNewTab(String),
     /// Asks for pages that fit the text in the address bar.
     Suggest(String),
@@ -180,6 +186,8 @@ enum Panel {
 /// What the panel for the settings shows.
 #[derive(Serialize)]
 struct ShellSettings {
+    version: &'static str,
+    check_version: bool,
     search: SearchEngine,
     /// All search engines with their names.
     engines: [(SearchEngine, &'static str); SearchEngine::ALL.len()],
@@ -321,6 +329,8 @@ struct ShellState<'a> {
     blocked: Option<u32>,
     panel: Option<Panel>,
     private: bool,
+    /// The number of a newer version of Ferrium.
+    new_version: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -570,6 +580,7 @@ struct App {
     bookmarks: Bookmarks,
     history: History,
     settings: SettingsFile,
+    latest: LatestVersion,
     /// Covers the page while it is shown.
     panel: Option<Panel>,
     picker: Option<Picker>,
@@ -651,6 +662,7 @@ impl App {
             session,
             history: History::open(&folder),
             settings: SettingsFile::open(&folder),
+            latest: LatestVersion::open(&folder),
             panel: None,
             picker: None,
             suggestions_height: 0.0,
@@ -838,7 +850,9 @@ impl App {
 
     fn show_settings(&self) -> wry::Result<()> {
         let engines = SearchEngine::ALL.map(|engine| (engine, engine.name()));
-        self.call_shell("showSettings", &ShellSettings { search: self.settings.get().search, engines })
+        let Settings { search, check_version } = self.settings.get();
+        let settings = ShellSettings { version: version::CURRENT, check_version, search, engines };
+        self.call_shell("showSettings", &settings)
     }
 
     fn show_blocker_settings(&self) -> wry::Result<()> {
@@ -1017,7 +1031,17 @@ impl App {
 
     /// Does what has to happen from time to time. Returns when to call this again.
     fn update(&mut self) -> Instant {
-        let next = self.update_blocker();
+        let mut next = self.update_blocker();
+        if self.latest.is_due() {
+            self.settings.reload();
+        }
+        if self.checks_version() {
+            let (next_check, checked) = self.latest.update();
+            next = next.min(next_check);
+            if checked && let Err(error) = self.render() {
+                eprintln!("ferrium: {error}");
+            }
+        }
         match self.update_picker() {
             Ok(picker) => picker.map_or(next, |picker| picker.min(next)),
             Err(error) => {
@@ -1026,6 +1050,11 @@ impl App {
                 next
             }
         }
+    }
+
+    /// A private window leaves this to the others.
+    fn checks_version(&self) -> bool {
+        self.settings.get().check_version && !self.private
     }
 
     /// Keeps the filter lists up to date. Returns when to call this again.
@@ -1442,6 +1471,15 @@ impl App {
             }
             Command::PickElement => self.toggle_picker()?,
             Command::SetSearchEngine(engine) => self.set_search_engine(engine)?,
+            Command::CheckVersion(check) => {
+                if let Err(error) = self.settings.change(|settings| settings.check_version = check) {
+                    eprintln!("ferrium: cannot save the settings: {error}");
+                    self.show_settings()?;
+                    self.notify("Could not save the settings")?;
+                }
+                self.render()?;
+            }
+            Command::ShowNewVersion => self.open_tab(Some(version::DOWNLOAD_PAGE))?,
             Command::ClearHistory => {
                 self.change_history(History::clear)?;
                 self.call_shell("refreshPanel", &())?;
@@ -1589,6 +1627,7 @@ impl App {
             blocked: tab.page.as_ref().and_then(|page| platform::blocked_requests(&page.hooks)),
             panel: self.panel,
             private: self.private,
+            new_version: self.latest.newer().filter(|_| self.checks_version()),
         };
         self.call_shell("render", &state)
     }

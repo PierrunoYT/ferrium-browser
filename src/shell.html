@@ -93,6 +93,8 @@
   }
   #find span { padding: 0 6px; color: var(--muted); white-space: nowrap; }
   #find button { width: 28px; height: 28px; border-radius: 14px; }
+  #update { width: auto; padding: 0 12px; border-radius: 16px; background: var(--accent); color: var(--bar); font-weight: 600; }
+  #update:hover { background: var(--accent); text-decoration: underline; }
   #star, #shield, #pick { width: 28px; height: 28px; border-radius: 14px; }
   #shield { display: flex; align-items: center; justify-content: center; gap: 4px; width: auto; min-width: 28px; padding: 0 6px; }
   #shield span { font-size: 12px; }
@@ -137,14 +139,15 @@
   #panel.scrolling { overflow-y: auto; }
   #panel.scrolling #items { flex: none; padding: 0; overflow: visible; }
   #panel.scrolling #empty { padding: 0 12px 24px; }
-  #blocker, #engines, #privacy { padding: 0 12px; }
+  #blocker, #engines, #more { padding: 0 12px; }
   #engines { margin: 0; border: 0; }
-  #privacy { padding-bottom: 24px; }
+  #more { padding-bottom: 24px; }
+  #more h2:not(:first-child) { margin-top: 24px; }
   #panel h2, #engines legend { margin: 12px 0 4px; padding: 0; font-size: 14px; font-weight: 600; }
-  #blocker p, #engines p, #privacy p { margin: 0 0 8px; color: var(--muted); }
-  #engines label { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; border-radius: 8px; }
-  #engines label:hover { background: var(--hover); }
-  #engines input { margin: 0; accent-color: var(--accent); }
+  #blocker p, #engines p, #more p { margin: 0 0 8px; color: var(--muted); }
+  #panel label { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; border-radius: 8px; }
+  #panel label:hover { background: var(--hover); }
+  #panel label input { margin: 0; accent-color: var(--accent); }
   #rules, #list {
     width: 100%; padding: 8px 14px; border: 0; border-radius: 8px; outline: 0; background: var(--field);
     color: inherit; font: inherit; -webkit-user-select: text; user-select: text;
@@ -183,6 +186,7 @@
     <button id="stop" type="button" aria-label="Close" title="Close (Esc)"><svg viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
   </form>
   <span id="notice" role="status" hidden></span>
+  <button id="update" hidden>Update</button>
   <button id="lists" aria-label="Bookmarks, history, ad blocking and settings"><svg viewBox="0 0 16 16"><path d="M3 3h10M3 8h10M3 13h10"/></svg></button>
 </div>
 <ul id="suggestions" role="listbox" aria-label="Suggestions" hidden></ul>
@@ -204,10 +208,13 @@
     <p>For the address bar and the start page.</p>
     <div></div>
   </fieldset>
-  <div id="privacy" hidden>
+  <div id="more" hidden>
     <h2>Private windows</h2>
     <p>Ferrium forgets their pages, cookies and logins when you close them. Bookmarks, downloads and changed settings stay.</p>
     <button id="openPrivate" class="text">New private window</button>
+    <h2>Updates</h2>
+    <p>This is Ferrium <span id="version"></span>. Once a day, it can ask GitHub for the number of the latest version. It installs nothing by itself.</p>
+    <label><input id="checkVersion" type="checkbox">Tell me about new versions</label>
   </div>
   <div id="blocker" hidden>
     <h2>My rules</h2>
@@ -375,6 +382,8 @@
       : `${count ? `Ads are blocked: ${count} on this page.` : "Ads are blocked."} Click to allow them on this site.`;
     shield.ariaLabel = `Block ads on this site${count ? `, ${count} blocked` : ""}`;
     $("pick").hidden = !next.blocking;
+    $("update").hidden = !next.new_version;
+    $("update").title = `Ferrium ${next.new_version} is available. Click to go to its page.`;
     $("enable").textContent = next.blocking_enabled ? "Turn off" : "Turn on";
 
     if (next.panel !== shownPanel) showPanel(next.panel);
@@ -400,12 +409,14 @@
     $("enable").hidden = $("blocker").hidden = panel !== "adBlocking";
     $("panel").classList.toggle("scrolling", panel === "adBlocking" || panel === "settings");
     $("search").hidden = panel === "settings";
-    $("engines").hidden = $("privacy").hidden = panel !== "settings";
+    $("engines").hidden = $("more").hidden = panel !== "settings";
     askToClear(false);
     if (panel) $("search").focus();
   }
 
-  window.showSettings = ({ search, engines }) => {
+  window.showSettings = ({ version, check_version, search, engines }) => {
+    $("version").textContent = version;
+    $("checkVersion").checked = check_version;
     $("engines").querySelector("div").replaceChildren(...engines.map(([id, name]) => {
       const label = document.createElement("label");
       const choice = document.createElement("input");
@@ -617,6 +628,8 @@
 
   $("openPrivate").title = hint("New private window", "Ctrl+Shift+N", "⇧⌘N");
   $("openPrivate").onclick = () => send("newPrivateWindow");
+  $("update").onclick = () => send("showNewVersion");
+  $("checkVersion").onchange = event => send("checkVersion", event.target.checked);
   $("new").onclick = () => send("newTab");
   $("back").onclick = () => send("back");
   $("forward").onclick = () => send("forward");

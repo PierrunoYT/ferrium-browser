@@ -33,7 +33,8 @@ it, never end the process yourself.
 |`src/session.rs`|Keeping the open tabs for the next start|
 |`src/bookmarks.rs`|Bookmarks|
 |`src/history.rs`|Visited pages, and suggestions for the address bar|
-|`src/settings.rs`|Settings, such as the search engine|
+|`src/settings.rs`|Settings, except for those of the ad blocker|
+|`src/version.rs`|Looking for a new version|
 |`src/profile.rs`|What the files in the browser profile share|
 |`src/start.rs`|Building the start page|
 | `src/shell.html` | Tab strip and toolbar |

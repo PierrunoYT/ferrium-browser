@@ -4,6 +4,13 @@ Notable changes to Ferrium are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Ferrium tells you when there is a new version. The button next to the menu leads to its page. Once a day, it
+  asks GitHub for the number of the latest version; you can turn that off in the settings.
+
 ## [0.3.1] - 2026-12-25
 
 ### Changed

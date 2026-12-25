@@ -176,7 +176,9 @@ private windows do not open.
 Searches use DuckDuckGo, unless you choose another search engine. The start page contacts nobody until you search. On Windows, SmartScreen, a Microsoft service, checks
 sites and downloads for known threats. While ad blocking is on, Ferrium checks for new filter lists every day,
 at ublockorigin.github.io, malware-filter.gitlab.io and pgl.yoyo.org, and for the lists you added at their
-addresses. The menu button next to the address bar leads to the switch that turns it off.
+addresses. The menu button next to the address bar leads to the switch that turns it off. Once a day, Ferrium asks
+github.com for the number of its latest version, and tries again every hour if there is no answer. It sends nothing
+about you, and the settings have a switch for this, too.
 
 ## Development
 
@@ -196,6 +198,7 @@ cargo test
 | `src/bookmarks.rs` | Bookmarks |
 | `src/history.rs` | Visited pages, and suggestions for the address bar |
 | `src/settings.rs` | Settings, such as the search engine |
+| `src/version.rs` | Looking for a new version |
 | `src/blocker.rs` | Ad blocking: settings and filter lists |
 | `src/directives.rs` | Conditions in filter lists |
 | `src/engine.rs`, `src/page.js`, `src/policy.js`, `src/watcher.js` | What the ad blocker runs inside pages |
