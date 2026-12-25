@@ -4,7 +4,16 @@
 
 //! WebView2, and the events of it that wry does not expose.
 
-use std::{cell::Cell, env, error::Error, path::PathBuf, rc::Rc};
+use std::{
+    cell::Cell,
+    env,
+    error::Error,
+    fs::{self, File, TryLockError},
+    io,
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::{Duration, SystemTime},
+};
 
 use tao::{
     dpi::LogicalSize,
@@ -108,10 +117,54 @@ pub fn with_icon(
     Ok(builder.with_window_icon(Some(icon(16.0)?)).with_taskbar_icon(Some(icon(32.0)?)))
 }
 
+/// How long a private window leaves the profile of a closed one alone. WebView2 needs a moment to forget its
+/// data, and refuses to make tabs until then.
+const PROFILE_REST: Duration = Duration::from_secs(30);
+
+/// The WebView2 profile of a private window. WebView2 forgets its data after the last tab that uses it, so two
+/// windows must not share one.
+struct PrivateProfile {
+    name: String,
+    /// Locked while the window is open. Its time tells when that was.
+    lock: File,
+}
+
+impl PrivateProfile {
+    /// Takes the first profile that no other window uses. WebView2 keeps an empty folder for each, so a new name
+    /// every time would fill the disk.
+    fn new(folder: &Path) -> io::Result<Self> {
+        fs::create_dir_all(folder)?;
+        let mut number = 0;
+        loop {
+            number += 1;
+            let name = format!("private-{number}");
+            let path = folder.join(format!("{name}.lock"));
+            let used = fs::metadata(&path).and_then(|file| file.modified());
+            if used.is_ok_and(|used| used.elapsed().is_ok_and(|time| time < PROFILE_REST)) {
+                continue;
+            }
+            let lock = File::create(path)?;
+            match lock.try_lock() {
+                Ok(()) => return Ok(Self { name, lock }),
+                Err(TryLockError::WouldBlock) => {}
+                Err(TryLockError::Error(error)) => return Err(error),
+            }
+        }
+    }
+}
+
+impl Drop for PrivateProfile {
+    fn drop(&mut self) {
+        if let Err(error) = self.lock.set_modified(SystemTime::now()) {
+            eprintln!("ferrium: cannot save when the private window was closed: {error}");
+        }
+    }
+}
+
 pub struct Host {
     proxy: EventLoopProxy<UserEvent>,
     shell_focused: Rc<Cell<bool>>,
-    private: bool,
+    private: Option<PrivateProfile>,
 }
 
 impl Host {
@@ -121,6 +174,12 @@ impl Host {
         shell_focused: &Rc<Cell<bool>>,
         private: bool,
     ) -> Result<Self, Box<dyn Error>> {
+        let private = if private {
+            let folder = data_dir().ok_or("the folder for the browser profile is unknown")?;
+            Some(PrivateProfile::new(&folder)?)
+        } else {
+            None
+        };
         Ok(Self { proxy: proxy.clone(), shell_focused: shell_focused.clone(), private })
     }
 
@@ -150,15 +209,16 @@ impl Host {
         builder: WebViewBuilder,
         _opener: Option<Opener>,
     ) -> wry::Result<WebView> {
-        let tab = builder
+        let mut builder = builder
             // Sharing the environment shares the cookies and lets popups reach their opener.
             .with_environment(shell.environment())
-            // All private tabs share their data, which WebView2 forgets after the last one.
-            .with_incognito(self.private)
-            .with_bounds(page_bounds(window, true))
-            .build_as_child(window)?;
+            .with_bounds(page_bounds(window, true));
+        if let Some(profile) = &self.private {
+            builder = builder.with_incognito(true).with_profile_name(&profile.name);
+        }
+        let tab = builder.build_as_child(window)?;
         // With an older runtime, wry makes a normal tab without saying so.
-        if self.private && !is_private(&tab.webview()).unwrap_or(false) {
+        if self.private.is_some() && !is_private(&tab.webview()).unwrap_or(false) {
             let message = "Private windows need a newer version of the WebView2 Runtime.";
             return Err(std::io::Error::other(message).into());
         }
@@ -416,4 +476,30 @@ pub fn window_moved(webviews: [&WebView; 2]) -> wry::Result<()> {
         unsafe { webview.controller().NotifyParentWindowPositionChanged() }?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_windows_share_no_profile_and_let_it_rest() {
+        let folder = env::temp_dir().join(format!("ferrium-private-{}", std::process::id()));
+        let open = || PrivateProfile::new(&folder).unwrap();
+        let rested = |name: &str| {
+            let file = File::options().write(true).open(folder.join(format!("{name}.lock"))).unwrap();
+            file.set_modified(SystemTime::now() - 2 * PROFILE_REST).unwrap();
+        };
+        let (first, second) = (open(), open());
+        assert_eq!((&*first.name, &*second.name), ("private-1", "private-2"));
+        // Still open, however long ago that was.
+        rested("private-1");
+        assert_eq!(open().name, "private-3");
+        drop(first);
+        assert_eq!(open().name, "private-4");
+        rested("private-1");
+        assert_eq!(open().name, "private-1");
+        drop(second);
+        fs::remove_dir_all(folder).unwrap();
+    }
 }
