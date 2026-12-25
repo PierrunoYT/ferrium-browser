@@ -28,6 +28,7 @@ use webview2_com::{
     FocusChangedEventHandler, HistoryChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler,
     Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler, SourceChangedEventHandler, WindowCloseRequestedEventHandler,
+    ZoomFactorChangedEventHandler,
     take_pwstr,
 };
 use windows::{
@@ -486,6 +487,9 @@ fn key(key: VIRTUAL_KEY) -> Option<Key> {
         VK_PRIOR => Key::PageUp,
         VK_NEXT => Key::PageDown,
         VK_OEM_COMMA => Key::Char(','),
+        VK_OEM_PLUS | VK_ADD => Key::Char('+'),
+        VK_OEM_MINUS | VK_SUBTRACT => Key::Char('-'),
+        VK_NUMPAD0 => Key::Char('0'),
         // Letters and digits have the code of their upper-case ASCII character.
         VIRTUAL_KEY(code @ (0x30..=0x39 | 0x41..=0x5A)) => {
             Key::Char(char::from(code as u8).to_ascii_lowercase())
@@ -581,6 +585,18 @@ pub fn attach_tab(
         let closed = sender(UserEvent::Closed);
         webview.add_WindowCloseRequested(
             &WindowCloseRequestedEventHandler::create(Box::new(move |_, _| closed())),
+            &mut token,
+        )?;
+
+        let events = proxy.clone();
+        tab.controller().add_ZoomFactorChanged(
+            &ZoomFactorChangedEventHandler::create(Box::new(move |controller, _| {
+                let Some(controller) = controller else { return Ok(()) };
+                let mut zoom = 1.0;
+                controller.ZoomFactor(&mut zoom)?;
+                let _ = events.send_event(UserEvent::Zoomed(id, zoom));
+                Ok(())
+            })),
             &mut token,
         )?;
 

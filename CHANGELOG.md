@@ -11,11 +11,15 @@ Notable changes to Ferrium are listed here. The format follows
 - Ferrium opens its window where it was, with the same size.
 - Right-clicking a tab opens a menu. It can also close all other tabs, or those to the right.
 - Tabs can be pinned in this menu. They get small, stay in front of the others and come back at every start.
+- Ferrium keeps the size that you choose for a site by zooming, for all its pages. The address bar shows it, and
+  clicking it goes back to the normal size. Clearing the history forgets the sizes.
 
 ### Fixed
 
 - On Linux, a page that crashes shows an error, and reloading brings it back. Before, it stayed empty.
 - On macOS and Linux, the toolbar comes back after it crashed.
+- On macOS, ⌘= zooms in without Shift, as in other browsers.
+- On Windows, a page keeps its size when you follow a link.
 
 ## [0.5.1] - 2026-12-25
 

@@ -66,10 +66,10 @@ pub fn shortcut(key: Key, modifiers: Modifiers) -> Option<Command> {
         (true, true, false, Char('g')) | (false, true, false, Function(3)) => {
             Command::FindAgain { backwards: true }
         }
-        // WebView2 has its own zoom and print.
-        (true, _, false, Char('+' | '=')) if cfg!(target_os = "linux") => Command::ZoomIn,
-        (true, false, false, Char('-')) if cfg!(target_os = "linux") => Command::ZoomOut,
-        (true, false, false, Char('0')) if cfg!(target_os = "linux") => Command::ZoomReset,
+        (true, _, false, Char('+' | '=')) => Command::ZoomIn,
+        (true, false, false, Char('-')) => Command::ZoomOut,
+        (true, false, false, Char('0')) => Command::ZoomReset,
+        // WebView2 prints by itself.
         (true, false, false, Char('p')) if cfg!(target_os = "linux") => Command::Print,
         _ => return None,
     })

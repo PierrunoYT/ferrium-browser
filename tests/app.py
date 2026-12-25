@@ -120,6 +120,10 @@ class Server(BaseHTTPRequestHandler):
             # Tells what the site has kept from the visit before, and by which page.
             content += (f'<script>fetch("stored?by={name}&had=" + localStorage.kept);'
                         f'localStorage.kept = "{name}";</script>')
+        if "size" in query:
+            # A page gets narrower when its content gets larger.
+            content += (f'<script>const tell = () => fetch("width?of={name}&is=" + innerWidth);'
+                        'tell(); addEventListener("resize", tell);</script>')
         if "tone" in query:
             content += f"<button onclick='{TONE}'>play</button>"
         for number in range(int(query.get("ads", 0))):
@@ -247,7 +251,8 @@ class App:
                    "new tab": 'keystroke "t"', "first tab": 'keystroke "1"', "second tab": 'keystroke "2"',
                    "last tab": 'keystroke "9"', "settings": 'keystroke ","', "move left": "key code 116", "move right": "key code 121",
                    "mute": 'keystroke "m"', "private window": 'keystroke "n"',
-                   "downloads": 'keystroke "l"', "duplicate": 'keystroke "k"', "reopen": 'keystroke "t"'}[action]
+                   "downloads": 'keystroke "l"', "duplicate": 'keystroke "k"', "reopen": 'keystroke "t"',
+                   "zoom in": 'keystroke "="', "zoom reset": 'keystroke "0"'}[action]
             held = ("{control down, shift down}" if action.startswith("move")
                     else "{command down, shift down}" if action in ("private window", "duplicate", "reopen")
                     else "{command down, option down}" if action == "downloads"
@@ -260,7 +265,8 @@ class App:
                                       "settings": "ctrl+comma", "move left": "ctrl+shift+Prior", "move right": "ctrl+shift+Next",
                                       "mute": "ctrl+m", "private window": "ctrl+shift+n",
                                       "downloads": "ctrl+j", "duplicate": "ctrl+shift+k",
-                                      "reopen": "ctrl+shift+t"}[action])
+                                      "reopen": "ctrl+shift+t", "zoom in": "ctrl+equal",
+                                      "zoom reset": "ctrl+0"}[action])
 
     def arrow_down(self):
         self.script("key code 125") if MAC else output("xdotool", "key", "Down")
@@ -872,6 +878,39 @@ def test_opens_links_of_other_programs_in_a_tab():
     wait_title("red")
     app.press("last tab")
     wait_title("linked")
+
+
+def width_of(name):
+    """How wide the page was when it told that last."""
+    told = seen("a", f"/width?of={name}&") + seen("b", f"/width?of={name}&")
+    return int(told[-1][2].split("=")[-1]) if told else 0
+
+
+def test_keeps_the_size_of_each_site():
+    app.start_anew()
+    app.go(url("a", "normal", size=1))
+    full = wait_for("the page did not tell its width", lambda: width_of("normal"))
+    wait_title("normal")
+    large = range(int(full / 1.25) - 3, int(full / 1.25) + 4)
+    app.press("zoom in")
+    app.press("zoom in")
+    wait_for("the page did not get larger", lambda: width_of("normal") in large)
+    app.screenshot("zoom")
+    app.go(url("b", "other", size=1))
+    wait_for("another site got larger, too", lambda: abs(width_of("other") - full) < 3)
+    wait_title("other")
+    app.go(url("a", "next", size=1))
+    wait_for("the next page has another size", lambda: width_of("next") in large)
+    wait_title("next")
+    app.stop()
+    requests.clear()
+    app.start()
+    wait_for("Ferrium forgot the size", lambda: width_of("next") in large)
+    wait_title("next")
+    app.focus()
+    app.press("zoom reset")
+    wait_for("the page did not get its normal size back", lambda: abs(width_of("next") - full) < 3)
+    check(f"a.{DOMAIN}" not in saved("zoom.json"), "the normal size was saved")
 
 
 def test_downloads_files():

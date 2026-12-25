@@ -149,6 +149,7 @@ impl Host {
         let mut commands = Vec::new();
         let menu = menu(&mut commands)?;
         menu.init_for_nsapp();
+        hide_second_zoom_in(mtm);
         Ok(Self {
             _menu: menu,
             commands,
@@ -246,6 +247,17 @@ impl Host {
     }
 }
 
+/// Leaves only the shortcut of the second "Zoom In".
+fn hide_second_zoom_in(mtm: MainThreadMarker) {
+    let Some(menu) = NSApplication::sharedApplication(mtm).mainMenu() else { return };
+    for item in menu.itemArray().iter().filter_map(|item| item.submenu()).flat_map(|menu| menu.itemArray()) {
+        if item.keyEquivalent().isEqualToString(ns_string!("=")) {
+            item.setHidden(true);
+            item.setAllowsKeyEquivalentWhenHidden(true);
+        }
+    }
+}
+
 /// Also needed for copy and paste, which macOS only offers through an Edit menu.
 fn menu(commands: &mut Vec<(MenuId, Command)>) -> muda::Result<Menu> {
     let mut item = |text: &str, modifiers: Modifiers, code: Code, command: Command| {
@@ -316,6 +328,9 @@ fn menu(commands: &mut Vec<(MenuId, Command)>) -> muda::Result<Menu> {
     // The plus key is somewhere else on every keyboard.
     let zoom_in = item("Zoom In", cmd, Code::Equal, Command::ZoomIn);
     zoom_in.set_key_accelerator(Some(KeyAccelerator::new(cmd, Key::Character("+".into()))))?;
+    // On keyboards with both on one key, users do not press Shift. `hide_second_zoom_in` hides this.
+    let second_zoom_in = item("Zoom In", cmd, Code::Equal, Command::ZoomIn);
+    second_zoom_in.set_key_accelerator(Some(KeyAccelerator::new(cmd, Key::Character("=".into()))))?;
     let view = Submenu::with_items(
         "View",
         true,
@@ -324,6 +339,7 @@ fn menu(commands: &mut Vec<(MenuId, Command)>) -> muda::Result<Menu> {
             &separator(),
             &item("Actual Size", cmd, Code::Digit0, Command::ZoomReset),
             &zoom_in,
+            &second_zoom_in,
             &item("Zoom Out", cmd, Code::Minus, Command::ZoomOut),
             &separator(),
             &PredefinedMenuItem::fullscreen(None),

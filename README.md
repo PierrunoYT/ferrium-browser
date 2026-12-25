@@ -60,6 +60,7 @@ Ferrium is one of the open-source desktop apps from [Pierruno](https://pierruno.
 - **A start page of its own.** New tabs open a simple page with a search box, without loading a website.
 - **Sign-in popups that work.** Popups open as tabs and stay connected to the page that opened them.
   Popups you did not click for are blocked.
+- **Zoom.** Make a site larger or smaller, and Ferrium keeps its size. The address bar shows it.
 - **Fullscreen.** For videos and for the whole browser.
 - **Security.** Pages loaded over plain HTTP are marked "Not secure". Websites have to ask before they
   use the camera, microphone or location. On Windows, Microsoft Defender SmartScreen stays on.
@@ -209,6 +210,7 @@ cargo test
 | `src/placement.rs` | Keeping the size and place of the window |
 | `src/settings.rs` | Settings, such as the search engine |
 | `src/version.rs` | Looking for a new version |
+| `src/zoom.rs` | Keeping the size of each site |
 | `src/downloads.rs` | The list of downloads on macOS and Linux |
 | `src/handover.rs` | Handing addresses to a Ferrium that runs already |
 | `src/blocker.rs` | Ad blocking: settings and filter lists |

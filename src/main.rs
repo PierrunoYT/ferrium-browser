@@ -26,6 +26,7 @@ mod session;
 mod settings;
 mod start;
 mod version;
+mod zoom;
 
 use std::{
     borrow::Cow,
@@ -46,6 +47,7 @@ use session::{SavedTab, Session, SessionFile};
 use settings::{SearchEngine, Settings, SettingsFile};
 use start::START;
 use version::LatestVersion;
+use zoom::ZoomLevels;
 use tao::{
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy},
@@ -60,7 +62,6 @@ const PICKER: &str = include_str!("picker.js");
 const PICKER_CHECK: Duration = Duration::from_millis(200);
 /// Height of the tab strip and toolbar in logical pixels; must match `#strip` and `#bar` in `shell.html`.
 const SHELL_HEIGHT: f64 = 82.0;
-const ZOOM_STEP: f64 = 1.1;
 /// How often to look for settings that another window has changed, besides when the user comes back to this one.
 const SETTINGS_CHECK: Duration = Duration::from_secs(60 * 60);
 /// How long the window has to rest before its size and place are saved.
@@ -278,6 +279,9 @@ enum UserEvent {
     Loading(TabId, bool),
     /// A page started or stopped to play sound.
     Playing(TabId, bool),
+    /// The size of a page changed. WebView2 lets the user do that with the mouse wheel, too.
+    #[cfg(windows)]
+    Zoomed(TabId, f64),
     /// An error replaced the page at this address. Arrives before the tab stops loading.
     Failed(TabId, String),
     /// A tab started to load this address.
@@ -351,7 +355,6 @@ struct Tab {
     muted: bool,
     /// Pinned tabs are in front of all others.
     pinned: bool,
-    zoom: f64,
 }
 
 /// A tab the user closed, and where it was.
@@ -378,6 +381,8 @@ struct ShellState<'a> {
     private: bool,
     /// The number of a newer version of Ferrium.
     new_version: Option<&'a str>,
+    /// In percent. `None` if the page has its normal size.
+    zoom: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -483,7 +488,6 @@ impl TabFactory {
             playing: false,
             muted: false,
             pinned: false,
-            zoom: 1.0,
         })
     }
 
@@ -503,7 +507,6 @@ impl TabFactory {
             playing: false,
             muted: false,
             pinned: tab.pinned,
-            zoom: 1.0,
         }
     }
 
@@ -630,6 +633,7 @@ struct App {
     bookmarks: Bookmarks,
     history: History,
     settings: SettingsFile,
+    zoom_levels: ZoomLevels,
     next_settings_check: Instant,
     latest: LatestVersion,
     #[cfg(not(windows))]
@@ -736,6 +740,7 @@ impl App {
             placement_due: None,
             history: History::open(&folder),
             settings: SettingsFile::open(&folder),
+            zoom_levels: ZoomLevels::open(&folder, private),
             next_settings_check: Instant::now() + SETTINGS_CHECK,
             latest: LatestVersion::open(&folder),
             #[cfg(not(windows))]
@@ -1311,6 +1316,10 @@ impl App {
         if settings.search != before.search {
             self.fill_start_pages()?;
         }
+        let zoom_changed = self.zoom_levels.reload();
+        if zoom_changed {
+            self.tabs.iter().try_for_each(|tab| self.apply_zoom(tab))?;
+        }
         let blocker_changed = self.factory.blocker.reload();
         if blocker_changed {
             self.apply_filter();
@@ -1319,7 +1328,7 @@ impl App {
                 self.call_shell("refreshPanel", &())?;
             }
         }
-        if blocker_changed || settings != before { self.render() } else { Ok(()) }
+        if blocker_changed || zoom_changed || settings != before { self.render() } else { Ok(()) }
     }
 
     /// A private window leaves this to the others.
@@ -1446,6 +1455,10 @@ impl App {
                     let tab = &mut self.tabs[index];
                     tab.update_url();
                     tab.pending = None;
+                    #[cfg(windows)]
+                    if self.tabs[index].loading {
+                        self.apply_zoom(&self.tabs[index])?;
+                    }
                     if index == self.active {
                         self.render()?;
                     }
@@ -1475,6 +1488,9 @@ impl App {
                                 platform::restore_filter(webview, hooks, &self.factory.blocker, &tab.url);
                             }
                         }
+                        // WebView2 may have gone back to the size of the page before.
+                        #[cfg(windows)]
+                        self.apply_zoom(&self.tabs[index])?;
                         self.record_visit(index, true);
                         self.fill_start_page(&self.tabs[index])?;
                     }
@@ -1485,6 +1501,17 @@ impl App {
                 if let Some(index) = self.position(id) {
                     self.tabs[index].playing = playing;
                     self.render()?;
+                }
+            }
+            #[cfg(windows)]
+            UserEvent::Zoomed(id, zoom) => {
+                if let Some(index) = self.position(id) {
+                    let Tab { url, loading, .. } = &self.tabs[index];
+                    // While a page loads, this comes from WebView2 and not from the user.
+                    if !loading && (self.zoom_levels.get(url) - zoom).abs() > 0.001 {
+                        let url = url.clone();
+                        self.set_zoom(&url, zoom, Some(id))?;
+                    }
                 }
             }
             UserEvent::Failed(id, url) => {
@@ -1513,6 +1540,7 @@ impl App {
                     tab.pending = None;
                     // The error itself arrives as a page at the address that failed.
                     tab.failed.take_if(|failed| *failed != tab.url);
+                    self.apply_zoom(&self.tabs[index])?;
                     self.render()?;
                 }
             }
@@ -1743,8 +1771,8 @@ impl App {
             Command::Reload => page.reload()?,
             Command::Stop => platform::stop(page)?,
             Command::Print => page.print()?,
-            Command::ZoomIn => self.zoom(|zoom| zoom * ZOOM_STEP)?,
-            Command::ZoomOut => self.zoom(|zoom| zoom / ZOOM_STEP)?,
+            Command::ZoomIn => self.zoom(zoom::larger)?,
+            Command::ZoomOut => self.zoom(zoom::smaller)?,
             Command::ZoomReset => self.zoom(|_| 1.0)?,
             Command::FocusAddress => {
                 self.show_shell()?;
@@ -1857,6 +1885,11 @@ impl App {
             Command::ShowNewVersion => self.open_tab(Some(version::DOWNLOAD_PAGE))?,
             Command::ClearHistory => {
                 self.change_history(History::clear)?;
+                if let Err(error) = self.zoom_levels.clear() {
+                    eprintln!("ferrium: cannot delete the zoom levels: {error}");
+                }
+                self.tabs.iter().try_for_each(|tab| self.apply_zoom(tab))?;
+                self.render()?;
                 self.call_shell("refreshPanel", &())?;
             }
             Command::ClearSiteData => match platform::clear_site_data(page) {
@@ -1919,10 +1952,32 @@ impl App {
         if self.panel == Some(Panel::Downloads) { self.call_shell("refreshPanel", &()) } else { Ok(()) }
     }
 
+    /// Changes the size of the pages of the site in the active tab.
     fn zoom(&mut self, change: impl Fn(f64) -> f64) -> wry::Result<()> {
-        let tab = &mut self.tabs[self.active];
-        tab.zoom = change(tab.zoom).clamp(0.25, 5.0);
-        tab.webview().zoom(tab.zoom)
+        let url = self.tabs[self.active].url.clone();
+        self.set_zoom(&url, change(self.zoom_levels.get(&url)), None)
+    }
+
+    /// Changes the size of the pages of a site. `changed` is a tab that has this size already.
+    fn set_zoom(&mut self, url: &str, zoom: f64, changed: Option<TabId>) -> wry::Result<()> {
+        if let Err(error) = self.zoom_levels.set(url, zoom) {
+            eprintln!("ferrium: cannot save the zoom level: {error}");
+            self.notify("Could not save the size of this site")?;
+        }
+        for tab in &self.tabs {
+            if Some(tab.id) != changed && zoom::same_site(&tab.url, url) {
+                self.apply_zoom(tab)?;
+            }
+        }
+        self.render()
+    }
+
+    /// Gives a tab the size that the user has chosen for the site on screen.
+    fn apply_zoom(&self, tab: &Tab) -> wry::Result<()> {
+        match &tab.page {
+            Some(page) => page.webview.zoom(self.zoom_levels.get(&tab.url)),
+            None => Ok(()),
+        }
     }
 
     fn focus_page(&self) -> wry::Result<()> {
@@ -1989,6 +2044,7 @@ impl App {
         let name = if self.private { "Private - Ferrium" } else { "Ferrium" };
         self.factory.window.set_title(&format!("{title} - {name}"));
 
+        let zoom = self.zoom_levels.get(&tab.url);
         let blocker = &self.factory.blocker;
         let web_page = tab.lasting_url().filter(|url| url.starts_with("http") && blocker.is_enabled());
         let state = ShellState {
@@ -2016,6 +2072,7 @@ impl App {
             panel: self.panel,
             private: self.private,
             new_version: self.latest.newer().filter(|_| self.checks_version()),
+            zoom: (!zoom::is_normal(zoom)).then(|| (zoom * 100.0).round() as u32),
         };
         self.call_shell("render", &state)
     }
