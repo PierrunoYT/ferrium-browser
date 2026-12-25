@@ -885,7 +885,8 @@ impl NavigationDelegate {
             return false;
         }
         let request = unsafe { action.request() };
-        match judge_page(blocker, url) {
+        let method = request.HTTPMethod().map_or("GET".to_owned(), |method| method.to_string());
+        match judge_page(blocker, url, &method) {
             Verdict::Show => false,
             Verdict::Block => {
                 if unsafe { action.navigationType() } == WKNavigationType::BackForward {
@@ -904,7 +905,7 @@ impl NavigationDelegate {
                 true
             }
             Verdict::Clean(clean) => {
-                if request.HTTPMethod().is_some_and(|method| !method.isEqualToString(ns_string!("GET"))) {
+                if method != "GET" {
                     return false;
                 }
                 let source = unsafe { action.sourceFrame() };

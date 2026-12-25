@@ -26,7 +26,7 @@ use tao::event_loop::EventLoopProxy;
 use super::{RuleSet, profile_dir};
 use crate::{
     TabId, UserEvent,
-    blocker::{Blocker, ListText, parse_lists},
+    blocker::{Blocker, ListText, belongs_to, parse_lists},
     engine::{self, PageScript},
     profile::replace_file,
 };
@@ -73,12 +73,13 @@ pub enum Verdict {
 }
 
 /// The rules of WebKit cannot do this. They only cover what pages load.
-pub fn judge_page(blocker: &Blocker, url: &str) -> Verdict {
+pub fn judge_page(blocker: &Blocker, url: &str, method: &str) -> Verdict {
     let filter = blocker.filter.borrow();
     let Some(Filter { engine, .. }) = filter.as_ref().filter(|_| blocker.is_active_on(url)) else {
         return Verdict::Show;
     };
-    let Ok(request) = Request::new(url, url, "document", "get") else { return Verdict::Show };
+    let method = method.to_ascii_lowercase();
+    let Ok(request) = Request::new(url, url, "document", &method) else { return Verdict::Show };
     let result = engine.check_network_request(&request);
     if result.should_block() {
         return Verdict::Block;
@@ -134,8 +135,17 @@ pub fn prepare_list(lists: Vec<ListText>) -> PreparedList {
 /// Splits the rules into as many parts as WebKit needs. Exceptions only work within a part, so each has all
 /// of them.
 fn convert(lists: &[ListText], types: RuleTypes, name: &str, max: usize) -> Vec<NamedRules> {
-    let rules = parse_lists(lists, types, true).into_content_blocking();
-    let (rules, _) = rules.expect("the lists are in debug mode");
+    let to_rules = |lists: &[ListText]| {
+        let rules = parse_lists(lists, types, true).into_content_blocking();
+        rules.expect("the lists are in debug mode").0
+    };
+    let rules = if types.loads_cosmetic_rules() {
+        let mut rules = to_rules(&select(lists, |rule| !shows_elements(rule)));
+        exempt_sites(&mut rules, to_rules(&select(lists, shows_elements)));
+        rules
+    } else {
+        to_rules(&select(lists, |rule| !blocks_a_method(rule)))
+    };
     let is_exception = |rule: &CbRule| matches!(rule.action.typ, CbType::IgnorePreviousRules);
     let (exceptions, rules): (Vec<_>, Vec<_>) = rules.into_iter().partition(is_exception);
     let sites = if types.loads_cosmetic_rules() { generic_hiding_exceptions(lists) } else { Vec::new() };
@@ -156,6 +166,49 @@ fn convert(lists: &[ListText], types: RuleTypes, name: &str, max: usize) -> Vec<
         NamedRules { name: format!("{name}-{index}"), json: Some(json) }
     };
     rules.chunks(part).enumerate().map(to_json).collect()
+}
+
+fn select(lists: &[ListText], keep: impl Fn(&str) -> bool) -> Vec<ListText> {
+    let select = |text: &str| text.lines().filter(|rule| keep(rule)).collect::<Vec<_>>().join("\n");
+    lists.iter().map(|(text, trusted)| (select(text), *trusted)).collect()
+}
+
+/// Whether this is an exception such as `news.test#@#.ad`.
+fn shows_elements(rule: &str) -> bool {
+    rule.find('#').is_some_and(|mark| rule[mark..].starts_with("#@"))
+}
+
+/// Whether the rule only blocks requests with certain methods. WebKit cannot tell them apart and would block
+/// all.
+fn blocks_a_method(rule: &str) -> bool {
+    !rule.starts_with("@@")
+        && rule
+            .rsplit_once('$')
+            .is_some_and(|(_, options)| options.split(',').any(|option| option.starts_with("method=")))
+}
+
+/// Applies the exceptions from hiding elements. The `adblock` crate converts them to rules that hide the
+/// elements on all other sites.
+fn exempt_sites(rules: &mut Vec<CbRule>, exceptions: Vec<CbRule>) {
+    let mut exempt: HashMap<String, Vec<String>> = HashMap::new();
+    for CbRule { action, trigger } in exceptions {
+        // Exceptions for all sites but some are not worth the effort.
+        let (Some(selector), Some(sites)) = (action.selector, trigger.unless_domain) else { continue };
+        exempt.entry(selector).or_default().extend(sites);
+    }
+    // A star at the start includes the subdomains.
+    let name = |site: &str| site.trim_start_matches('*').to_owned();
+    let overlap = |a: &str, b: &str| belongs_to(a, b) || belongs_to(b, a);
+    rules.retain_mut(|rule| {
+        let sites = rule.action.selector.as_ref().and_then(|selector| exempt.get(selector));
+        let Some(sites) = sites else { return true };
+        let Some(hosts) = &rule.trigger.if_domain else {
+            rule.trigger.unless_domain.get_or_insert_default().extend(sites.iter().cloned());
+            return true;
+        };
+        // WebKit takes no exceptions here, but the scripts of these sites have the same rules and do.
+        !hosts.iter().any(|host| sites.iter().any(|site| overlap(&name(host), &name(site))))
+    });
 }
 
 /// The sites that break if rules for all sites hide elements there. The rules for just these sites are also
@@ -355,6 +408,40 @@ mod tests {
     }
 
     #[test]
+    fn exceptions_hide_nothing_on_other_sites() {
+        let rules = "##.ad\nnews.test#@#.ad\nnews.test#@#.banner\nshop.test##.shop\nshop.test#@#.shop\n\
+                     a.test##.part\nx.a.test#@#.part\nb.test##.part\n~c.test##.keep";
+        let hiding = convert(&[(rules.to_owned(), false)], RuleTypes::CosmeticOnly, HIDING, MAX_RULES);
+        let rules: Vec<serde_json::Value> = serde_json::from_str(hiding[0].json.as_ref().unwrap()).unwrap();
+        let mut rules: Vec<String> = rules
+            .iter()
+            .map(|rule| {
+                let trigger = &rule["trigger"];
+                let selector = rule["action"]["selector"].as_str().unwrap();
+                format!("{selector} if {} unless {}", trigger["if-domain"], trigger["unless-domain"])
+            })
+            .collect();
+        rules.sort();
+        assert_eq!(
+            rules,
+            [
+                r#".ad if null unless ["*news.test"]"#,
+                r#".keep if null unless ["*c.test"]"#,
+                r#".part if ["*b.test"] unless null"#,
+            ]
+        );
+    }
+
+    #[test]
+    fn leaves_rules_for_a_method_to_ferrium() {
+        let rules = "||a.test^$xhr,method=post\n@@||b.test^$xhr,method=get\n||c.test^$xhr";
+        let blocking = convert(&[(rules.to_owned(), false)], RuleTypes::NetworkOnly, "blocking", MAX_RULES);
+        let kinds = kinds(&blocking[0]);
+        assert_eq!(kinds.iter().filter(|kind| *kind == "block").count(), 1, "{kinds:?}");
+        assert!(!blocking[0].json.as_ref().unwrap().contains("a\\\\.test"));
+    }
+
+    #[test]
     fn exempts_sites_from_generic_hiding() {
         let rules = "##.ad\n@@||A.test^$generichide\n@@*$ghide,domain=b.test|d.*\n@@||e.test/x$ghide\n\
                      @@||f.test^$script\n@@||g.test^$elemhide\n@@*$ghide,domain=h.test|~x.h.test\n\
@@ -370,13 +457,17 @@ mod tests {
     fn judges_pages_unless_the_site_is_allowed() {
         let folder = std::env::temp_dir().join(format!("ferrium-rules-{}", std::process::id()));
         let blocker = Blocker::open(&folder);
+        let judge_page = |blocker: &Blocker, url: &str| super::judge_page(blocker, url, "GET");
         let bad = "https://bad.test/";
         assert_eq!(judge_page(&blocker, bad), Verdict::Show);
 
-        let rules = "||ads.test^$third-party\n||bad.test^$document\n||shop.test^$removeparam=utm";
+        let rules = "||ads.test^$third-party\n||bad.test^$document\n||shop.test^$removeparam=utm\n\
+                     ||form.test^$document,method=get";
         let engine = engine::build(&[(rules.to_owned(), false)]);
         *blocker.filter.borrow_mut() = Some(Filter { rules: Vec::new(), engine });
         assert_eq!(judge_page(&blocker, bad), Verdict::Block);
+        assert_eq!(judge_page(&blocker, "https://form.test/"), Verdict::Block);
+        assert_eq!(super::judge_page(&blocker, "https://form.test/", "POST"), Verdict::Show);
         // This rule only covers what other sites load.
         assert_eq!(judge_page(&blocker, "https://ads.test/"), Verdict::Show);
         let clean = |url: &str| Verdict::Clean(url.to_owned());

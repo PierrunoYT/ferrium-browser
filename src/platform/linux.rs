@@ -17,7 +17,7 @@ use std::{
     ptr::{self, NonNull},
     rc::Rc,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use gtk::{
@@ -168,6 +168,23 @@ impl Drop for PrivateData {
         }
         eprintln!("ferrium: cannot delete {}", self.folder.display());
     }
+}
+
+/// Wakes the event loop at this time. tao forgets to do so on Linux while nothing else happens.
+pub fn wake_at(time: Instant) {
+    thread_local!(static NEXT: Cell<Option<Instant>> = const { Cell::new(None) });
+    let now = Instant::now();
+    if NEXT.get().is_some_and(|next| next <= time) {
+        return;
+    }
+    NEXT.set(Some(time));
+    // GTK counts in whole milliseconds, and too early would be of no use.
+    let wait = time.saturating_duration_since(now) + Duration::from_millis(1);
+    glib::timeout_add_local_once(wait, move || {
+        if NEXT.get() == Some(time) {
+            NEXT.set(None);
+        }
+    });
 }
 
 fn folders_in_memory() -> impl Iterator<Item = PathBuf> {
@@ -501,12 +518,13 @@ pub fn attach_tab(
 
             // WebKitGTK does not tell whether this is for the page or for a frame. It gives the tab the
             // address beforehand if Ferrium asked for it.
-            let verdict = judge_page(&frame_blocker, &url);
+            let method = request.http_method();
+            let verdict = judge_page(&frame_blocker, &url, method.as_deref().unwrap_or("GET"));
             // WebKit hides elements by the rules it has when it asks for the page, before `Started`.
             if page == url && verdict == Verdict::Show && !frame_content.scripts.borrow().is_for(id, &url) {
                 set_filter(id, &frame_content, &frame_blocker, &url);
             }
-            let is_get = request.http_method().is_none_or(|method| method == "GET");
+            let is_get = method.is_none_or(|method| method == "GET");
             return match verdict {
                 Verdict::Block if page == url => {
                     let history = webview.back_forward_list();
@@ -555,10 +573,13 @@ pub fn attach_tab(
         }
         // Only now is it certain which page follows a link.
         if response.is_main_frame_main_resource()
-            && let Some(url) = response.request().and_then(|request| request.uri())
+            && let Some(request) = response.request()
+            && let Some(url) = request.uri()
         {
+            let method = request.http_method();
+            let method = method.as_deref().unwrap_or("GET");
             let is_notice = notice.borrow().as_deref() == Some(&*url);
-            if !is_notice && judge_page(&frame_blocker, &url) == Verdict::Block {
+            if !is_notice && judge_page(&frame_blocker, &url, method) == Verdict::Block {
                 return block(&url);
             }
             if !frame_content.scripts.borrow().is_for(id, &url) {
