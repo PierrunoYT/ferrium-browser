@@ -9,7 +9,7 @@ use std::{
     env,
     error::Error,
     fs::{self, File, TryLockError},
-    io,
+    io::{self, Write},
     path::{Path, PathBuf},
     rc::Rc,
     time::{Duration, SystemTime},
@@ -125,7 +125,7 @@ const PROFILE_REST: Duration = Duration::from_secs(30);
 /// windows must not share one.
 struct PrivateProfile {
     name: String,
-    /// Locked while the window is open. Its time tells when that was.
+    /// Locked while the window is open, and not empty. Its time tells when that was.
     lock: File,
 }
 
@@ -143,19 +143,31 @@ impl PrivateProfile {
             if used.is_ok_and(|used| used.elapsed().is_ok_and(|time| time < PROFILE_REST)) {
                 continue;
             }
-            let lock = File::create(path)?;
+            let mut lock = File::options().write(true).create(true).truncate(false).open(path)?;
             match lock.try_lock() {
-                Ok(()) => return Ok(Self { name, lock }),
-                Err(TryLockError::WouldBlock) => {}
+                Ok(()) => {}
+                Err(TryLockError::WouldBlock) => continue,
                 Err(TryLockError::Error(error)) => return Err(error),
             }
+            if lock.metadata()?.len() > 0 {
+                // The window crashed, maybe just now.
+                Self::release(&lock)?;
+                continue;
+            }
+            lock.write_all(b"open")?;
+            return Ok(Self { name, lock });
         }
+    }
+
+    fn release(lock: &File) -> io::Result<()> {
+        lock.set_len(0)?;
+        lock.set_modified(SystemTime::now())
     }
 }
 
 impl Drop for PrivateProfile {
     fn drop(&mut self) {
-        if let Err(error) = self.lock.set_modified(SystemTime::now()) {
+        if let Err(error) = Self::release(&self.lock) {
             eprintln!("ferrium: cannot save when the private window was closed: {error}");
         }
     }
@@ -497,6 +509,12 @@ mod tests {
         assert_eq!(open().name, "private-3");
         drop(first);
         assert_eq!(open().name, "private-4");
+        rested("private-1");
+        assert_eq!(open().name, "private-1");
+        // What a crash leaves behind.
+        fs::write(folder.join("private-1.lock"), "open").unwrap();
+        rested("private-1");
+        assert_eq!(open().name, "private-5");
         rested("private-1");
         assert_eq!(open().name, "private-1");
         drop(second);
