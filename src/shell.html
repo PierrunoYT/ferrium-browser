@@ -218,7 +218,7 @@
     <p>Ferrium forgets their pages, cookies and logins when you close them. Bookmarks, downloads and changed settings stay.</p>
     <button id="openPrivate" class="text">New private window</button>
     <h2>Cookies and site data</h2>
-    <p>Deletes what websites keep on this computer, which logs you out of them. Bookmarks, history and downloads stay.</p>
+    <p id="kept"></p>
     <button id="forget" class="text"></button>
     <h2>Default browser</h2>
     <p>Links in other programs can open in Ferrium.</p>
@@ -349,6 +349,9 @@
 
     document.documentElement.classList.toggle("private", next.private);
     $("private").hidden = !next.private;
+    $("kept").textContent = next.private
+      ? "Deletes what websites have kept in this private window, which logs you out of them. The other windows keep theirs."
+      : "Deletes what websites keep on this computer, which logs you out of them. Bookmarks, history and downloads stay.";
     const open = new Set(next.tabs.map(tab => tab.id));
     for (const [id, tab] of tabs) {
       if (!open.has(id)) { tab.remove(); tabs.delete(id); }

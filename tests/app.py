@@ -171,6 +171,11 @@ class App:
         if info.exists():
             name = plistlib.loads(info.read_bytes())["CFBundleIdentifier"]
         self.profile = self.home / (f"Library/Application Support/{name}" if MAC else "data/ferrium")
+        self.downloads = self.home / "Downloads"
+        if not MAC:
+            # Keeps the test out of the downloads of the user.
+            (self.home / "config").mkdir()
+            (self.home / "config/user-dirs.dirs").write_text(f'XDG_DOWNLOAD_DIR="{self.downloads}"\n')
 
     def script(self, text):
         return output("osascript", "-e", 'tell application "System Events" to tell (first process whose '
@@ -181,7 +186,9 @@ class App:
 
     def environment(self):
         # On macOS, this only moves the profile. WebKit keeps its data apart from the installed app itself.
-        return {**os.environ, "HOME" if MAC else "XDG_DATA_HOME": str(self.home if MAC else self.home / "data")}
+        folders = ({"HOME": self.home} if MAC
+                   else {"XDG_DATA_HOME": self.home / "data", "XDG_CONFIG_HOME": self.home / "config"})
+        return {**os.environ, **{name: str(folder) for name, folder in folders.items()}}
 
     def start(self, *addresses):
         self.process = subprocess.Popen([self.binary, *addresses], env=self.environment())
@@ -253,6 +260,18 @@ class App:
 
     def arrow_down(self):
         self.script("key code 125") if MAC else output("xdotool", "key", "Down")
+
+    def press_control(self, steps, times=1):
+        """Presses the control in the settings that is so many steps after the chosen search engine."""
+        self.press("settings")
+        time.sleep(1)
+        for _ in range(steps):
+            # On macOS, Tab alone only goes to text fields.
+            self.script("key code 48 using option down") if MAC else output("xdotool", "key", "Tab")
+            time.sleep(0.2)
+        for _ in range(times):
+            self.script("key code 49") if MAC else output("xdotool", "key", "space")
+            time.sleep(0.5)
 
     def go(self, address, suggestion=False):
         """Opens an address, or the first suggestion for it."""
@@ -686,6 +705,34 @@ def test_forgets_private_windows():
     app.start()
 
 
+def test_deletes_what_sites_keep():
+    app.start_anew()
+    # On macOS, the site may still have something from another test.
+    app.go(url("a", "first", keep=1))
+    wait_for("the page did not tell what it had kept", lambda: seen("a", "/stored?by=first&"))
+    wait_title("first")
+    requests.clear()
+    # The button asks before it does anything.
+    app.press_control(3)
+    visit_site_that_keeps("second", "first")
+    app.press_control(3, times=2)
+    time.sleep(2)
+    visit_site_that_keeps("third", None)
+
+
+def test_starts_without_the_last_tabs():
+    open_tabs("red", "green")
+    app.press_control(1)
+    wait_for("the setting was not saved", lambda: '"restore_tabs": false' in saved("settings.json"))
+    app.stop()
+    app.start()
+    wait_title("New tab")
+    app.press("first tab")
+    time.sleep(0.5)
+    check(app.title().startswith("New tab"), "a tab of the last time came back")
+    app.start_anew()
+
+
 def test_opens_links_of_other_programs_in_a_tab():
     open_tabs("red", "green")
     link = url("a", "linked")
@@ -705,14 +752,9 @@ def test_opens_links_of_other_programs_in_a_tab():
 def test_downloads_files():
     app.go(url("a", "before"))
     wait_title("before")
-    # The home folder is only another one on macOS.
-    folder = (app.home if MAC else Path.home()) / "Downloads"
-    name = f"ferrium-test-{os.getpid()}.bin"
-    app.go(url("a", "file", name=name))
-    try:
-        wait_for("the file was not saved", lambda: (folder / name).exists() and (folder / name).read_bytes() == b"data")
-    finally:
-        (folder / name).unlink(missing_ok=True)
+    file = app.downloads / "test.bin"
+    app.go(url("a", "file", name=file.name))
+    wait_for("the file was not saved", lambda: file.exists() and file.read_bytes() == b"data")
     app.press("downloads")
     time.sleep(1)
     app.screenshot("downloads")
