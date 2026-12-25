@@ -7,7 +7,7 @@
 use std::{
     collections::HashMap,
     fs::{self, OpenOptions},
-    io::{self, Write},
+    io::{self, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -80,16 +80,23 @@ impl History {
             page.time >= recent && page.title != title
         });
         let Some(index) = index else { return Ok(()) };
+        let _lock = lock(&self.path)?;
         let page = self.pages.remove(index);
-        self.add(VisitedPage { title: title.to_owned(), ..page })
+        // Another running Ferrium may have removed the page, which must not come back.
+        let (saved, _) = read(&self.path)?;
+        if !saved.iter().any(|saved| saved.url == page.url && saved.time == page.time) {
+            return Ok(());
+        }
+        let page = VisitedPage { title: title.to_owned(), ..page };
+        let saved = append(&self.path, &page);
+        self.pages.push(page);
+        saved
     }
 
     fn add(&mut self, page: VisitedPage) -> io::Result<()> {
-        let mut line = serde_json::to_vec(&page)?;
-        line.push(b'\n');
+        let saved = lock(&self.path).and_then(|_lock| append(&self.path, &page));
         self.pages.push(page);
-        let _lock = lock(&self.path)?;
-        OpenOptions::new().create(true).append(true).open(&self.path)?.write_all(&line)
+        saved
     }
 
     pub fn remove(&mut self, url: &str) -> io::Result<()> {
@@ -145,6 +152,17 @@ impl History {
         let best = found.into_iter().take(MAX_SUGGESTIONS);
         best.map(|(url, (title, ..))| Bookmark { title: title.into(), url: url.into() }).collect()
     }
+}
+
+fn append(path: &Path, page: &VisitedPage) -> io::Result<()> {
+    let mut line = serde_json::to_vec(page)?;
+    line.push(b'\n');
+    let mut file = OpenOptions::new().create(true).truncate(false).write(true).open(path)?;
+    let end = file.seek(SeekFrom::End(0))?;
+    file.write_all(&line).inspect_err(|_| {
+        // The next visit must not continue an incomplete line, as on a full disk.
+        let _ = file.set_len(end);
+    })
 }
 
 /// Which of the open tabs to offer for a suggested address. Several can show it with different titles, so the
@@ -203,6 +221,19 @@ fn write(path: &Path, pages: &[VisitedPage]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_titles_do_not_bring_removed_pages_back() {
+        let folder = Folder::new("history-removed");
+        let mut history = History::open(&folder.0);
+        history.visit("https://mail.test/", "Mail").unwrap();
+        history.set_title("https://mail.test/", "Mail (1)").unwrap();
+        assert_eq!(History::open(&folder.0).pages[0].title, "Mail (1)");
+        // Another running Ferrium.
+        History::open(&folder.0).clear().unwrap();
+        history.set_title("https://mail.test/", "Mail (2)").unwrap();
+        assert!(History::open(&folder.0).pages.is_empty());
+    }
 
     #[test]
     fn finds_the_tab_with_the_title_that_was_typed() {
