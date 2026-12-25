@@ -21,6 +21,9 @@ Notable changes to Ferrium are listed here. The format follows
 - On macOS and Linux, the toolbar comes back after it crashed.
 - On macOS, ⌘= zooms in without Shift, as in other browsers.
 - On Windows, a page keeps its size when you follow a link.
+- On Windows, the ad blocker also checks the first page of a tab that a link or popup opens. Before, blocked pages
+  opened there, and the parts of an address that only serve tracking stayed.
+- On Windows, the notice in place of a blocked page no longer asks the blocked site for its icon.
 - Addresses with a user name, such as `http://localhost:x@example.com`, can no longer hide the "Not secure" label or
   the site they belong to. The address bar leaves the user name out.
 - When a page goes fullscreen on Windows and Linux, Ferrium tells which site it is for a moment, so that it cannot

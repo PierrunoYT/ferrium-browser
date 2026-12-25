@@ -96,6 +96,7 @@ impl PopupRequest {
         unsafe { self.args.Uri(&mut url) }?;
         let webview = tab.webview();
         let target = webview.clone();
+        hooks.expect_popup();
         Ok(hooks.prepare(&webview, &take_pwstr(url), move || {
             let request = self;
             unsafe { request.args.SetNewWindow(&target) }

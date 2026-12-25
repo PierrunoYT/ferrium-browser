@@ -27,7 +27,7 @@ use webview2_com::{
 };
 use windows::{
     Win32::{System::Threading::CREATE_NO_WINDOW, UI::Shell::SHCreateMemStream},
-    core::{HSTRING, Interface, PCWSTR, PWSTR, w},
+    core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w},
 };
 use wry::{WebView, WebViewExtWindows};
 
@@ -66,6 +66,8 @@ pub fn curl() -> Command {
 
 /// The ad blocker of a tab.
 pub struct TabBlocker {
+    /// Whether the next page is the first one of a popup.
+    opening: Rc<Cell<bool>>,
     blocker: Rc<Blocker>,
     scripts: Rc<RefCell<Scripts>>,
     counter: Rc<Counter>,
@@ -88,6 +90,11 @@ pub fn blocked_requests(hooks: &TabBlocker) -> Option<u32> {
 }
 
 impl TabBlocker {
+    /// Expects the first page of a popup, which WebView2 loads without asking about the request.
+    pub fn expect_popup(&self) {
+        self.opening.set(true);
+    }
+
     /// Calls `load` when the scripts for the page at this address are in place. Without this, the first page
     /// of a tab misses them: WebView2 only adds scripts in time if the page gets a new process.
     pub fn prepare(
@@ -140,15 +147,38 @@ pub fn attach(
         // previous page stays, and it does so for good if the user stops this or the answer is a download.
         let next_page = Rc::new(RefCell::new(None));
         let starting = next_page.clone();
-        let tab =
-            TabBlocker { blocker: blocker.clone(), scripts: Rc::default(), counter: Rc::default() };
-        let (scripts, scripting) = (tab.scripts.clone(), blocker.clone());
+        let tab = TabBlocker {
+            opening: Rc::default(),
+            blocker: blocker.clone(),
+            scripts: Rc::default(),
+            counter: Rc::default(),
+        };
+        let (scripts, scripting, opening) = (tab.scripts.clone(), blocker.clone(), tab.opening.clone());
         webview.add_NavigationStarting(
             &NavigationStartingEventHandler::create(Box::new(move |webview, args| {
                 let (Some(webview), Some(args)) = (webview, args) else { return Ok(()) };
                 let mut url = PWSTR::null();
                 args.Uri(&mut url)?;
-                let url = without_fragment(take_pwstr(url));
+                let address = take_pwstr(url);
+                if opening.get() {
+                    // Only forms send content.
+                    let mut sends = BOOL::default();
+                    args.RequestHeaders()?.Contains(w!("Content-Type"), &mut sends)?;
+                    let method = if sends.as_bool() { "POST" } else { "GET" };
+                    let page = without_fragment(address.clone());
+                    let wrong = match judge(&scripting, &page, &page, "document", method) {
+                        Verdict::Block => true,
+                        Verdict::Redirect(_) => method == "GET",
+                        Verdict::Allow | Verdict::Replace { .. } => false,
+                    };
+                    if wrong {
+                        // WebView2 asks about pages that Ferrium opens, which then blocks or cleans this one.
+                        opening.set(false);
+                        args.SetCancel(true)?;
+                        return webview.Navigate(&HSTRING::from(address));
+                    }
+                }
+                let url = without_fragment(address);
                 let mut navigation = 0;
                 args.NavigationId(&mut navigation)?;
                 *starting.borrow_mut() = Some((navigation, url.clone()));
@@ -160,10 +190,12 @@ pub fn attach(
             &mut token,
         )?;
         let (loaded, counter, scripts) = (next_page.clone(), tab.counter.clone(), tab.scripts.clone());
+        let opened = tab.opening.clone();
         webview.add_ContentLoading(
             &ContentLoadingEventHandler::create(Box::new(move |webview, _| {
                 let Some(webview) = webview else { return Ok(()) };
                 *loaded.borrow_mut() = None;
+                opened.set(false);
                 counter.count.set(counter.notice.take().into());
                 let url = source(&webview)?;
                 let own = Some(engine::policy_key(&url, &url));
