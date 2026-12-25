@@ -8,7 +8,8 @@
 
 Pages come from a server in this script, and so do the filter rules. macOS needs `cliclick`, and
 `/etc/hosts` must send the hosts `a.test`, `b.test`, `ads.test`, `bad.test` and `shop.test` to 127.0.0.1.
-Linux needs `xdotool`, and `import` from ImageMagick for screenshots. Failed tests leave a screenshot in
+Linux needs `xdotool`, and `import` from ImageMagick for screenshots. Without a desktop, start this with
+`dbus-run-session --`, or Ferrium waits about 30 seconds at every start. Failed tests leave a screenshot in
 `target/app-test`.
 """
 
@@ -600,10 +601,10 @@ def test_searches_with_the_chosen_engine():
     wait_for("the search went elsewhere", lambda: "https://www.bing.com/search?q=ferret" in saved("session.json"))
 
 
-def check_kept(name, before, seconds=15):
+def check_kept(name, before):
     """Checks that the site had what the page `before` kept when the page `name` opened, or nothing."""
     stored = wait_for(f"the page {name!r} did not tell what it had kept",
-                      lambda: seen("a", f"/stored?by={name}&"), seconds)
+                      lambda: seen("a", f"/stored?by={name}&"))
     cookie = seen("a", f"/{name}?")[0][4]
     check(stored[0][2] == f"/stored?by={name}&had={before or 'undefined'}", f"the site had {stored[0][2]!r}")
     check(cookie == (f"kept={before}" if before else ""), f"the site had the cookie {cookie!r}")
@@ -650,8 +651,7 @@ def test_forgets_private_windows():
     # Two private windows know nothing of each other.
     other = subprocess.Popen([app.binary, "--private", url("a", "other", keep=1)], env=app.environment())
     try:
-        # Ferrium itself may need half a minute to start on the machines of GitHub.
-        check_kept("other", None, 90)
+        check_kept("other", None)
     finally:
         other.terminate()
         other.wait(20)

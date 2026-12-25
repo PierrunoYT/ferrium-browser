@@ -6,10 +6,9 @@ name: CI
 
 on:
   push:
+    # release.yml publishes the packages built here.
     branches: [main]
   pull_request:
-  # release.yml publishes the packages built here.
-  workflow_call:
 
 permissions:
   contents: read
@@ -168,9 +167,9 @@ jobs:
           echo test > page/test.bin
           python3 -m http.server 8000 --bind 127.0.0.1 --directory page 2> requests.log &
           sleep 3
-          xvfb-run -a ferrium http://127.0.0.1:8000 &
-          # Without a desktop, Ferrium first waits about 30 seconds for desktop services.
-          for i in {1..90}; do
+          # Without a session, Ferrium first waits about 30 seconds for desktop services.
+          xvfb-run -a dbus-run-session -- ferrium http://127.0.0.1:8000 &
+          for i in {1..60}; do
             grep -q 'GET /loaded' requests.log && break
             sleep 1
           done
@@ -219,8 +218,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y xvfb xdotool imagemagick ./ferrium.deb
-          # Without `-noreset`, the display is gone for a moment whenever a test restarts Ferrium.
-          xvfb-run -a -s '-screen 0 1280x800x24 -noreset' python3 -u tests/app.py /usr/bin/ferrium
+          # Without `-noreset`, the display is gone for a moment whenever a test restarts Ferrium. Without a
+          # session, every start takes about 30 seconds.
+          xvfb-run -a -s '-screen 0 1280x800x24 -noreset' \
+            dbus-run-session -- python3 -u tests/app.py /usr/bin/ferrium
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
@@ -252,9 +253,9 @@ jobs:
           echo "<script>fetch('loaded')</script>" > page/index.html
           python3 -m http.server 8000 --bind 127.0.0.1 --directory page 2> requests.log &
           sleep 3
-          xvfb-run -a ferrium http://127.0.0.1:8000 &
-          # Without a desktop, Ferrium first waits about 30 seconds for desktop services.
-          for i in {1..90}; do
+          # Without a session, Ferrium first waits about 30 seconds for desktop services.
+          xvfb-run -a dbus-run-session -- ferrium http://127.0.0.1:8000 &
+          for i in {1..60}; do
             grep -q 'GET /loaded' requests.log && break
             sleep 1
           done

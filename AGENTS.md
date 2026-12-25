@@ -120,8 +120,8 @@ Commit every new feature or change separately, then push it.
 or portable build. All of them must include `LICENSE`, `LICENSE-EXCEPTION.md` and
 `THIRD-PARTY-LICENSES.txt`.
 
-`.github/workflows/release.yml` publishes a release when a version tag is pushed. Only release when the
-user asks for it:
+`.github/workflows/release.yml` publishes a release when a version tag is pushed. It takes the packages that CI
+has built and tested on `main` for that commit. Only release when the user asks for it:
 
 1. Set the version in `Cargo.toml` and `Cargo.lock`, and the date in `CHANGELOG.md`. Commit and push.
 2. Wait until CI has passed for that commit.
