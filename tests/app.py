@@ -2,17 +2,19 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Additional permission under GPLv3 section 7: see LICENSE-EXCEPTION.md.
 
-"""Uses Ferrium like a person, with real clicks and key presses, on macOS and Linux.
+"""Uses Ferrium like a person, with real clicks and key presses.
 
     python3 tests/app.py target/release/ferrium [name of a test ...]
 
 Pages come from a server in this script, and so do the filter rules. macOS needs `cliclick`, and
 `/etc/hosts` must send the hosts `a.test`, `b.test`, `ads.test`, `bad.test` and `shop.test` to 127.0.0.1.
 Linux needs `xdotool`, and `import` from ImageMagick for screenshots. Without a desktop, start this with
-`dbus-run-session --`, or Ferrium waits about 30 seconds at every start. Failed tests leave a screenshot in
-`target/app-test`.
+`dbus-run-session --`, or Ferrium waits about 30 seconds at every start. Windows needs nothing else, but the
+program is `ferrium.exe`, and one test saves a file in your downloads and deletes it. Leave the mouse and the
+keyboard alone meanwhile. Failed tests leave a screenshot in `target/app-test`.
 """
 
+import json
 import os
 import plistlib
 import shutil
@@ -27,7 +29,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlparse
 
 MAC = sys.platform == "darwin"
-# WebKitGTK sends all hosts below `localhost` to this computer by itself.
+WINDOWS = sys.platform == "win32"
+# WebKitGTK and WebView2 send all hosts below `localhost` to this computer by themselves.
 DOMAIN = "test" if MAC else "localhost"
 PORT = 8123
 SHOTS = Path("target/app-test")
@@ -51,13 +54,17 @@ b.{DOMAIN}##+js(set, probe, true)
 LISTS = ["ublock-filters", "ublock-badware", "ublock-privacy", "ublock-quick-fixes", "ublock-unbreak",
          "easylist", "easyprivacy", "urlhaus", "peter-lowe"]
 
+# WebView2 learns only from the finished page which elements to hide, about 0.1 seconds after it has loaded.
+HIDING = "await new Promise(done => setTimeout(done, 500));" if WINDOWS else ""
+
 # The page shows its state in its title, which is also the title of the window.
 PAGE = """<!doctype html><meta charset="utf-8"><title>loading</title>
 <style>body {{ margin: 0 }} a, iframe, button {{ display: block; width: 100%; height: 300px; border: 0 }}</style>
 <script>const first = String(window.probe);</script>
 {content}<div class="plain">ad</div><div class="banner">news</div>
 <script>
-addEventListener("load", () => {{
+addEventListener("load", async () => {{
+  {hiding}
   const plain = getComputedStyle(document.querySelector(".plain")).display;
   const banner = getComputedStyle(document.querySelector(".banner")).display;
   document.title = "{name} probe=" + first + " plain=" + plain + " ads=" + (window.loaded ?? 0) + " banner=" + banner;
@@ -81,6 +88,145 @@ TONE = """
 """
 
 requests = []
+# What forms have sent.
+sent = []
+
+if WINDOWS:
+    import ctypes
+    import msvcrt
+    import struct
+    import uuid
+    import zlib
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    for function in (user32.GetDC, user32.GetForegroundWindow, user32.GetAncestor, gdi32.CreateCompatibleDC,
+                     gdi32.CreateCompatibleBitmap, gdi32.SelectObject, kernel32.CreateFileW):
+        function.restype = wintypes.HANDLE
+    # Otherwise, Windows changes all places and sizes if the screen is scaled.
+    user32.SetProcessDpiAwarenessContext(wintypes.HANDLE(-4))
+
+    # The names are those of `xdotool`. Letters and digits have the code of their character.
+    KEYS = {"Tab": 0x09, "Return": 0x0D, "shift": 0x10, "ctrl": 0x11, "alt": 0x12, "Escape": 0x1B, "space": 0x20,
+            "Prior": 0x21, "Next": 0x22, "Left": 0x25, "Up": 0x26, "Right": 0x27, "Down": 0x28, "super": 0x5B,
+            "F5": 0x74, "equal": 0xBB, "comma": 0xBC}
+    EXTENDED, RELEASED, CHARACTER = 1, 2, 4
+    MOUSE = {("left", True): 0x2, ("left", False): 0x4, ("right", True): 0x8, ("right", False): 0x10}
+    WM_CLOSE = 0x10
+
+    class MouseInput(ctypes.Structure):
+        _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG), ("data", wintypes.DWORD),
+                    ("flags", wintypes.DWORD), ("time", wintypes.DWORD), ("extra", ctypes.c_size_t)]
+
+    class KeyInput(ctypes.Structure):
+        _fields_ = [("key", wintypes.WORD), ("scan", wintypes.WORD), ("flags", wintypes.DWORD),
+                    ("time", wintypes.DWORD), ("extra", ctypes.c_size_t)]
+
+    class AnyInput(ctypes.Union):
+        _fields_ = [("mouse", MouseInput), ("key", KeyInput)]
+
+    class Input(ctypes.Structure):
+        _fields_ = [("kind", wintypes.DWORD), ("value", AnyInput)]
+
+    def send(event):
+        if not user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(event)):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    def send_key(key, flags=0):
+        # Without this, these count as keys of the number pad, which Shift changes.
+        if KEYS["Prior"] <= key <= KEYS["Down"]:
+            flags |= EXTENDED
+        send(Input(1, AnyInput(key=KeyInput(key=key, scan=user32.MapVirtualKeyW(key, 0), flags=flags))))
+
+    def send_text(text):
+        for character in text:
+            for flags in (CHARACTER, CHARACTER | RELEASED):
+                send(Input(1, AnyInput(key=KeyInput(scan=ord(character), flags=flags))))
+            time.sleep(0.005)
+
+    def send_button(button, pressed):
+        send(Input(0, AnyInput(mouse=MouseInput(flags=MOUSE[button, pressed]))))
+
+    def turn_wheel(steps, pause):
+        """Turns the mouse wheel, away from the user if the number is positive."""
+        for _ in range(abs(steps)):
+            turn = 120 if steps > 0 else -120
+            send(Input(0, AnyInput(mouse=MouseInput(data=turn & 0xFFFFFFFF, flags=0x800))))
+            time.sleep(pause)
+
+    def text_of(window):
+        text = ctypes.create_unicode_buffer(1024)
+        user32.GetWindowTextW(wintypes.HWND(window), text, len(text))
+        return text.value
+
+    def window_of(process):
+        """The window of the Ferrium with this process ID."""
+        found = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def look(window, _):
+            owner = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(wintypes.HWND(window), ctypes.byref(owner))
+            if (owner.value == process and user32.IsWindowVisible(wintypes.HWND(window))
+                    and text_of(window).endswith("Ferrium")):
+                found.append(window)
+            return True
+
+        user32.EnumWindows(look, 0)
+        return found[0] if found else None
+
+    def close_window(process):
+        user32.PostMessageW(wintypes.HWND(window_of(process)), WM_CLOSE, 0, 0)
+
+    def children(process, text):
+        """The IDs of the processes that this one has started and that have the text in their command line."""
+        condition = f"ParentProcessId={process} and CommandLine like '%{text}%'"
+        return output("powershell", "-NoProfile", "-Command",
+                      f'(Get-CimInstance Win32_Process -Filter "{condition}").ProcessId')
+
+    def pixels_of_screen(x, y, width, height):
+        """Four bytes for each pixel: blue, green, red and an unused one."""
+        screen = wintypes.HDC(user32.GetDC(None))
+        memory = wintypes.HDC(gdi32.CreateCompatibleDC(screen))
+        bitmap = wintypes.HBITMAP(gdi32.CreateCompatibleBitmap(screen, width, height))
+        before = wintypes.HANDLE(gdi32.SelectObject(memory, bitmap))
+        copied = gdi32.BitBlt(memory, 0, 0, width, height, screen, x, y, 0x00CC0020)
+        gdi32.SelectObject(memory, before)
+        # A negative height puts the first row at the top.
+        header = ctypes.create_string_buffer(struct.pack("<LllHHLLllLL", 40, width, -height, 1, 32, *[0] * 6))
+        pixels = ctypes.create_string_buffer(width * height * 4)
+        rows = gdi32.GetDIBits(memory, bitmap, 0, height, pixels, header, 0)
+        gdi32.DeleteObject(bitmap)
+        gdi32.DeleteDC(memory)
+        user32.ReleaseDC(None, screen)
+        return pixels.raw if copied and rows else b""
+
+    def write_png(file, width, height, pixels):
+        colors = bytearray(width * height * 3)
+        for index in range(3):
+            colors[index::3] = pixels[2 - index::4]
+        rows = b"".join(b"\0" + colors[start:start + width * 3] for start in range(0, len(colors), width * 3))
+        parts = [(b"IHDR", struct.pack(">LLBBBBB", width, height, 8, 2, 0, 0, 0)), (b"IDAT", zlib.compress(rows)),
+                 (b"IEND", b"")]
+        Path(file).write_bytes(b"\x89PNG\r\n\x1a\n" + b"".join(
+            struct.pack(">L", len(data)) + kind + data + struct.pack(">L", zlib.crc32(kind + data))
+            for kind, data in parts))
+
+    def downloads_folder():
+        folder = ctypes.c_wchar_p()
+        name = uuid.UUID("374DE290-123F-4565-9164-39C4925E467B").bytes_le
+        ctypes.OleDLL("shell32").SHGetKnownFolderPath(name, 0, None, ctypes.byref(folder))
+        return Path(folder.value)
+
+    def read_shared(file):
+        """Reads a file without keeping Ferrium from replacing it meanwhile, unlike `open`."""
+        handle = kernel32.CreateFileW(str(file), 0x80000000, 7, None, 3, 0, None)
+        if handle == wintypes.HANDLE(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        with open(msvcrt.open_osfhandle(handle, os.O_RDONLY), encoding="utf-8") as content:
+            return content.read()
 
 
 def url(host, path, **query):
@@ -94,6 +240,8 @@ class Server(BaseHTTPRequestHandler):
         query = {name: values[0] for name, values in parse_qs(address.query).items()}
         requests.append((host, self.command, self.path, self.headers.get("Referer", ""), self.headers.get("Cookie", "")))
         name = address.path.strip("/")
+        # The page before stays until this answers.
+        time.sleep(float(query.get("late", 0)))
         if name == "redirect":
             self.send_response(302)
             self.send_header("Location", query["to"])
@@ -114,8 +262,24 @@ class Server(BaseHTTPRequestHandler):
         if "frame" in query:
             content += f'<iframe src="{query["frame"].replace("&", "&amp;")}"></iframe>'
         if "form" in query:
-            content += (f'<form method="post" action="{query["form"].replace("&", "&amp;")}">'
+            target = f' target="{query["target"]}"' if "target" in query else ""
+            content += (f'<form method="post" action="{query["form"].replace("&", "&amp;")}"{target}>'
                         '<input type="hidden" name="field" value="kept"><button>send</button></form>')
+        if "popup" in query:
+            # Tells what the popup says, and answers it.
+            content += (f"<button onclick='window.open({json.dumps(query['popup'])})'>open</button>"
+                        '<script>addEventListener("message", ({data, source}) => '
+                        '{ fetch("heard?" + data); source.postMessage("answer", "*"); });</script>')
+        if "talk" in query:
+            content += ('<script>addEventListener("message", ({data}) => fetch("heard?" + data));'
+                        f'opener?.postMessage("{name}", "*");</script>')
+        if "fullscreen" in query:
+            content += '<button onclick="document.documentElement.requestFullscreen()">fullscreen</button>'
+        if "tick" in query:
+            content += '<script>setInterval(() => fetch("tick?" + performance.now()), 100);</script>'
+        if "wait" in query:
+            # Keeps the page loading while it is there already.
+            content += f'<img src="picture?late={query["wait"]}">'
         if "keep" in query:
             # Tells what the site has kept from the visit before, and by which page.
             content += (f'<script>fetch("stored?by={name}&had=" + localStorage.kept);'
@@ -123,15 +287,16 @@ class Server(BaseHTTPRequestHandler):
         if "close" in query:
             content += f'<script>setTimeout(() => window.close(), {query["close"]});</script>'
         if "size" in query:
-            # A page gets narrower when its content gets larger.
-            content += (f'<script>const tell = () => fetch("width?of={name}&is=" + innerWidth);'
+            # A page gets narrower when its content gets larger. Requests can overtake each other, so it tells when.
+            content += (f'<script>const tell = () => fetch("width?of={name}&is=" + innerWidth'
+                        ' + "&at=" + (performance.timeOrigin + performance.now()));'
                         'tell(); addEventListener("resize", tell);</script>')
         if "tone" in query:
             content += f"<button onclick='{TONE}'>play</button>"
         for number in range(int(query.get("ads", 0))):
             content += f'<script src="{url("ads", f"{number}.js")}"></script>'
         kind = "text/html"
-        body = PAGE.format(name=name, content=content)
+        body = PAGE.format(name=name, content=content, hiding=HIDING)
         if name.endswith(".js"):
             kind, body = "text/javascript", "window.loaded = (window.loaded ?? 0) + 1;"
         body = body.encode()
@@ -144,7 +309,7 @@ class Server(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
-        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        sent.append(self.rfile.read(int(self.headers.get("Content-Length", 0))))
         self.do_GET()
 
     def log_message(self, *_):
@@ -166,7 +331,12 @@ def wait_for(what, check, seconds=15):
             return result
         time.sleep(0.1)
     # Keys that went elsewhere look like a page that does not open.
-    focus = "" if MAC else f"; window {output('xdotool', 'getwindowfocus')} has the keyboard, not {app.window()}"
+    if MAC:
+        focus = ""
+    elif WINDOWS:
+        focus = f"; the window {text_of(user32.GetForegroundWindow())!r} has the keyboard"
+    else:
+        focus = f"; window {output('xdotool', 'getwindowfocus')} has the keyboard, not {app.window()}"
     raise AssertionError(f"{what}; the title is {app.title()!r}{focus}")
 
 
@@ -181,7 +351,11 @@ class App:
             name = plistlib.loads(info.read_bytes())["CFBundleIdentifier"]
         self.profile = self.home / (f"Library/Application Support/{name}" if MAC else "data/ferrium")
         self.downloads = self.home / "Downloads"
-        if not MAC:
+        if WINDOWS:
+            self.profile = self.home / "Ferrium"
+            # WebView2 always takes the folder of the user.
+            self.downloads = downloads_folder()
+        elif not MAC:
             # Keeps the test out of the downloads of the user.
             (self.home / "config").mkdir()
             (self.home / "config/user-dirs.dirs").write_text(f'XDG_DOWNLOAD_DIR="{self.downloads}"\n')
@@ -191,11 +365,17 @@ class App:
                       f"unix id is {self.process.pid})\n{text}\nend tell")
 
     def window(self):
+        if WINDOWS:
+            return window_of(self.process.pid)
         return output("xdotool", "search", "--onlyvisible", "--name", "Ferrium$").split("\n")[-1]
+
+    def scale(self):
+        """How many pixels of the screen are one of the window. Only used on Windows."""
+        return user32.GetDpiForWindow(wintypes.HWND(self.window())) / 96
 
     def environment(self):
         # On macOS, this only moves the profile. WebKit keeps its data apart from the installed app itself.
-        folders = ({"HOME": self.home} if MAC
+        folders = ({"HOME": self.home} if MAC else {"LOCALAPPDATA": self.home} if WINDOWS
                    else {"XDG_DATA_HOME": self.home / "data", "XDG_CONFIG_HOME": self.home / "config"})
         return {**os.environ, **{name: str(folder) for name, folder in folders.items()}}
 
@@ -207,12 +387,27 @@ class App:
     def focus(self):
         if MAC:
             self.script("set frontmost to true")
+        elif WINDOWS:
+            # Only the program that sent the last key may bring a window to the front. This one does nothing.
+            send_key(0xE8)
+            send_key(0xE8, RELEASED)
+            window = self.window()
+            user32.SetForegroundWindow(wintypes.HWND(window))
+            wait_for("Ferrium did not come to the front", lambda: user32.GetForegroundWindow() == window)
         else:
             output("xdotool", "windowfocus", "--sync", self.window())
 
+    def delete_profile(self):
+        shutil.rmtree(self.profile, ignore_errors=True)
+        return not self.profile.exists()
+
     def start_anew(self):
         self.stop()
-        shutil.rmtree(self.profile, ignore_errors=True)
+        if WINDOWS:
+            # The processes of WebView2 end a little later than Ferrium, and keep their files until then.
+            wait_for("the profile is still in use", self.delete_profile, 30)
+        else:
+            self.delete_profile()
         (self.profile / "lists").mkdir(parents=True)
         for name in LISTS:
             text = RULES if name == LISTS[0] else "! Title: Empty\n"
@@ -220,6 +415,12 @@ class App:
         # As if Ferrium had just asked for the latest version.
         (self.profile / "latest-version.txt").write_text("0.0.1")
         self.start(url("a", "home"))
+        if WINDOWS:
+            # Ferrium has the rules before it opens the window.
+            wait_title("home probe=true plain=none")
+            # Virtual machines often have a small screen, which the window would not fit on.
+            self.place(20, 40, 960, 640)
+            return
         compiled = self.profile / "lists.compiled"
         wait_for("the rules were not compiled", lambda: compiled.exists() and "hiding" in compiled.read_text(), 60)
         wait_title("home")
@@ -227,7 +428,12 @@ class App:
     def stop(self):
         if self.process and self.process.poll() is None:
             # Ferrium also saves its tabs while it runs.
-            self.press("quit") if MAC else self.process.terminate()
+            if MAC:
+                self.press("quit")
+            elif WINDOWS:
+                close_window(self.process.pid)
+            else:
+                self.process.terminate()
             try:
                 self.process.wait(10)
             except subprocess.TimeoutExpired:
@@ -241,10 +447,35 @@ class App:
         if MAC:
             return self.script("get name of window 1")
         window = self.window()
+        if WINDOWS:
+            return text_of(window) if window else ""
         return output("xdotool", "getwindowname", window) if window else ""
 
+    def front_window(self):
+        """The window that has the keyboard on Windows, if it is the one of Ferrium or a list in front of it."""
+        front = user32.GetForegroundWindow()
+        return front if user32.GetAncestor(wintypes.HWND(front), 3) == self.window() else None
+
+    def check_keyboard(self):
+        """Keeps keys away from other programs on Windows."""
+        check(self.front_window(), "Ferrium is not in front")
+
+    def key(self, keys):
+        """Presses keys together, on Windows and Linux."""
+        if WINDOWS:
+            self.check_keyboard()
+            codes = [KEYS.get(key) or ord(key.upper()) for key in keys.split("+")]
+            for code in codes:
+                send_key(code)
+            # Nobody is faster, and Ferrium looks at Ctrl, Shift and Alt when it learns of the other key.
+            time.sleep(0.05)
+            for code in reversed(codes):
+                send_key(code, RELEASED)
+        else:
+            output("xdotool", "key", keys)
+
     def press(self, action):
-        if not MAC and not output("xdotool", "getwindowfocus"):
+        if not MAC and not WINDOWS and not output("xdotool", "getwindowfocus"):
             # Without a window manager, the display sometimes takes the keyboard away from a new window.
             self.focus()
         if MAC:
@@ -262,18 +493,26 @@ class App:
                     else "control down" if action == "mute" else "command down")
             self.script(f"{key} using {held}")
         else:
-            output("xdotool", "key", {"address": "ctrl+l", "back": "alt+Left", "forward": "alt+Right",
-                                      "reload": "F5", "close tab": "ctrl+w", "new tab": "ctrl+t",
-                                      "first tab": "ctrl+1", "second tab": "ctrl+2", "last tab": "ctrl+9",
-                                      "settings": "ctrl+comma", "move left": "ctrl+shift+Prior", "move right": "ctrl+shift+Next",
-                                      "mute": "ctrl+m", "private window": "ctrl+shift+n",
-                                      "downloads": "ctrl+j", "duplicate": "ctrl+shift+k",
-                                      "reopen": "ctrl+shift+t", "zoom in": "ctrl+equal",
-                                      "zoom reset": "ctrl+0", "bookmark": "ctrl+d",
-                                      "bookmarks": "ctrl+shift+o"}[action])
+            self.key({"address": "ctrl+l", "back": "alt+Left", "forward": "alt+Right",
+                      "reload": "F5", "close tab": "ctrl+w", "new tab": "ctrl+t",
+                      "first tab": "ctrl+1", "second tab": "ctrl+2", "last tab": "ctrl+9",
+                      "settings": "ctrl+comma", "move left": "ctrl+shift+Prior", "move right": "ctrl+shift+Next",
+                      "mute": "ctrl+m", "private window": "ctrl+shift+n",
+                      "downloads": "ctrl+j", "duplicate": "ctrl+shift+k",
+                      "reopen": "ctrl+shift+t", "zoom in": "ctrl+equal",
+                      "zoom reset": "ctrl+0", "bookmark": "ctrl+d",
+                      "bookmarks": "ctrl+shift+o"}[action])
+
+    def type(self, text):
+        """Types text on Windows and Linux."""
+        if WINDOWS:
+            self.check_keyboard()
+            send_text(text)
+        else:
+            output("xdotool", "type", "--delay", "5", text)
 
     def arrow_down(self):
-        self.script("key code 125") if MAC else output("xdotool", "key", "Down")
+        self.script("key code 125") if MAC else self.key("Down")
 
     def press_control(self, name, times=1):
         """Presses a control in the settings."""
@@ -285,10 +524,10 @@ class App:
         # The settings are in the middle, and at most 800 wide.
         left += max(24, (width - 800) // 2)
         for _ in range(0 if MAC else steps):
-            output("xdotool", "key", "Tab")
+            self.key("Tab")
             time.sleep(0.2)
         for _ in range(times):
-            self.click(left + 68, top + y) if MAC else output("xdotool", "key", "space")
+            self.click(left + 68, top + y) if MAC else self.key("space")
             time.sleep(0.5)
         self.screenshot(name.replace(" ", "_"))
 
@@ -296,32 +535,53 @@ class App:
         """Opens an address, or the first suggestion for it."""
         self.press("address")
         time.sleep(0.5)
-        self.script(f'keystroke "{address}"') if MAC else output("xdotool", "type", "--delay", "5", address)
+        self.script(f'keystroke "{address}"') if MAC else self.type(address)
         if suggestion:
             time.sleep(1)
             self.arrow_down()
         time.sleep(0.3)
-        self.script("key code 36") if MAC else output("xdotool", "key", "Return")
+        self.script("key code 36") if MAC else self.key("Return")
 
     def bounds(self):
         if MAC:
             numbers = self.script("get {position, size} of window 1").split(",")
+        elif WINDOWS:
+            _, inner = self.rectangles()
+            numbers = [round(number / self.scale()) for number in inner]
         else:
             lines = output("xdotool", "getwindowgeometry", "--shell", self.window()).split("\n")
             values = dict(line.split("=") for line in lines)
             numbers = [values[name] for name in ("X", "Y", "WIDTH", "HEIGHT")]
         return [int(number) for number in numbers]
 
+    def rectangles(self):
+        """The place and size of the window on Windows, with its title bar and edges and without them."""
+        window = wintypes.HWND(self.window())
+        outer, inner, corner = wintypes.RECT(), wintypes.RECT(), wintypes.POINT()
+        user32.GetWindowRect(window, ctypes.byref(outer))
+        user32.GetClientRect(window, ctypes.byref(inner))
+        user32.ClientToScreen(window, ctypes.byref(corner))
+        return ([outer.left, outer.top, outer.right - outer.left, outer.bottom - outer.top],
+                [corner.x, corner.y, inner.right, inner.bottom])
+
     def place(self, x, y, width, height):
         """Moves the window and changes its size."""
         if MAC:
             self.script(f"set position of window 1 to {{{x}, {y}}}\nset size of window 1 to {{{width}, {height}}}")
+        elif WINDOWS:
+            wanted = [round(number * self.scale()) for number in (x, y, width, height)]
+            place = [number + outer - inner for number, outer, inner in zip(wanted, *self.rectangles())]
+            # Leaves the order of the windows and the keyboard alone.
+            user32.SetWindowPos(wintypes.HWND(self.window()), None, *place, 0x14)
         else:
             window = self.window()
             output("xdotool", "windowmove", window, str(x), str(y), "windowsize", window, str(width), str(height))
 
     def processes_of_pages(self):
-        """The processes of WebKitGTK that show the toolbar and the pages."""
+        """The processes of WebKitGTK or WebView2 that show the toolbar and the pages."""
+        if WINDOWS:
+            engine = children(self.process.pid, "--embedded-browser-webview")
+            return [int(process) for process in children(engine, "--type=renderer").split()] if engine else []
         lines = [line.split(None, 2) for line in output("ps", "-eo", "pid=,ppid=,args=").split("\n")]
         family = {str(self.process.pid)}
         # A parent can come after its children.
@@ -330,9 +590,32 @@ class App:
         return [int(pid) for pid, _, program in lines
                 if pid in family and program.split()[0].endswith("/WebKitWebProcess")]
 
+    def move_mouse(self, x, y):
+        """Moves the mouse on Windows."""
+        if not user32.SetCursorPos(round(x * self.scale()), round(y * self.scale())):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    def click_on_windows(self, x, y, button):
+        self.move_mouse(x, y)
+        time.sleep(0.3)
+        send_button(button, True)
+        time.sleep(0.05)
+        send_button(button, False)
+
+    def zoom_with_wheel(self, steps, pause=0.1):
+        """Turns the mouse wheel above the page while Ctrl is pressed, on Windows."""
+        left, top, *_ = self.bounds()
+        self.move_mouse(left + 200, top + TOOLBAR + 150)
+        self.check_keyboard()
+        send_key(KEYS["ctrl"])
+        turn_wheel(steps, pause)
+        send_key(KEYS["ctrl"], RELEASED)
+
     def click(self, x, y):
         if MAC:
             output("cliclick", f"m:{x},{y}", "w:300", f"c:{x},{y}")
+        elif WINDOWS:
+            self.click_on_windows(x, y, "left")
         else:
             output("xdotool", "mousemove", str(x), str(y), "sleep", "0.3", "click", "1")
 
@@ -344,6 +627,8 @@ class App:
         x, y = left + 6 + x, top + TITLE_BAR + 22
         if MAC:
             output("cliclick", f"m:{x},{y}", "w:300", f"rc:{x},{y}")
+        elif WINDOWS:
+            self.click_on_windows(x, y, "right")
         else:
             output("xdotool", "mousemove", str(x), str(y), "sleep", "0.3", "click", "3")
         time.sleep(1)
@@ -352,12 +637,12 @@ class App:
         if MAC:
             self.script(f'keystroke "{name}"')
         else:
-            # GTK has no search by name in menus.
+            # GTK has no search by name in menus. Windows only looks at the first letter.
             for _ in range(TAB_MENU.index(name.replace("Unpin", "Pin")) + 1):
-                output("xdotool", "key", "Down")
+                self.key("Down")
                 time.sleep(0.1)
         time.sleep(0.3)
-        self.script("key code 36") if MAC else output("xdotool", "key", "Return")
+        self.script("key code 36") if MAC else self.key("Return")
         time.sleep(0.5)
 
     def drag_tab(self, start, end):
@@ -370,6 +655,15 @@ class App:
         if MAC:
             moves = [part for x in steps for part in (f"dm:{x},{y}", "w:30")]
             output("cliclick", f"m:{from_x},{y}", "w:300", f"dd:{from_x},{y}", "w:100", *moves, f"du:{to_x},{y}")
+        elif WINDOWS:
+            self.move_mouse(from_x, y)
+            time.sleep(0.3)
+            send_button("left", True)
+            time.sleep(0.1)
+            for x in steps:
+                self.move_mouse(x, y)
+                time.sleep(0.03)
+            send_button("left", False)
         else:
             moves = [part for x in steps for part in ("mousemove", str(x), str(y), "sleep", "0.03")]
             output("xdotool", "mousemove", str(from_x), str(y), "sleep", "0.3", "mousedown", "1", "sleep", "0.1",
@@ -414,6 +708,9 @@ class App:
             output("sips", "-s", "format", "bmp", png, "--out", str(bmp))
             content = bmp.read_bytes()
             pixels, depth = content[int.from_bytes(content[10:14], "little"):], content[28] // 8
+        elif WINDOWS:
+            place = [round(number * self.scale()) for number in (x, y, size, size)]
+            pixels, depth = pixels_of_screen(*place), 4
         else:
             command = ["import", "-window", "root", "-crop", f"{size}x{size}+{x}+{y}", "-depth", "8", "rgb:-"]
             pixels, depth = subprocess.run(command, capture_output=True, check=True).stdout, 3
@@ -424,6 +721,10 @@ class App:
     def screenshot(self, name):
         SHOTS.mkdir(parents=True, exist_ok=True)
         file = str(SHOTS / f"{name}.png")
+        if WINDOWS:
+            width, height = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+            write_png(file, width, height, pixels_of_screen(0, 0, width, height))
+            return
         program = "screencapture" if MAC else "import"
         if shutil.which(program):
             output(program, *(["-x", file] if MAC else ["-window", "root", file]))
@@ -499,12 +800,13 @@ def test_shows_a_notice_and_goes_past_it():
     wait_title("Page blocked")
     app.go(url("b", "two"))
     wait_title("two")
-    app.press("back")
-    wait_title("one")
-    app.press("forward")
-    wait_title("two")
-    app.press("back")
-    wait_title("one")
+    for key, name in (("back", "one"), ("forward", "two"), ("back", "one")):
+        app.press(key)
+        if WINDOWS:
+            # WebView2 keeps the notice between these pages.
+            wait_title("Page blocked")
+            app.press(key)
+        wait_title(name)
     check_no("bad")
 
 
@@ -576,9 +878,51 @@ def test_cleans_the_address_of_a_new_tab():
     wait_title("opener")
     app.click_page()
     wait_title("offer")
-    check_no("shop", "utm")
+    if WINDOWS:
+        # WebView2 sends the first request of such a link before Ferrium can change it. A popup of a script, which
+        # another test opens, is clean from the start.
+        wait_for("the tab did not go to the clean address", lambda: seen("shop", "/offer")[-1][2] == "/offer")
+        wait_for("the address was not cleaned", lambda: f'"{url("shop", "offer")}"' in saved("session.json"))
+        check(url("shop", "offer", utm=1) not in saved("history.jsonl"), "the history has the first address")
+    else:
+        check_no("shop", "utm")
     app.press("close tab")
     wait_title("opener")
+
+
+def test_keeps_popups_connected():
+    if not WINDOWS:
+        # Only on Windows, Ferrium has to load the first page of some popups again.
+        return
+    for host, name in (("b", "friend"), ("shop", "cleaned")):
+        app.go(url("a", "host", popup=url(host, name, talk=1, utm=1)))
+        wait_title("host")
+        app.click_page()
+        wait_title(name)
+        wait_for("the popup could not reach its opener", lambda: seen("a", f"/heard?{name}"))
+        wait_for("the opener could not reach the popup", lambda: seen(host, "/heard?answer"))
+        app.press("close tab")
+        wait_title("host")
+    check_no("shop", "utm")
+    for host in ("b", "shop"):
+        sent.clear()
+        app.go(url("a", "form", form=url(host, "sent", utm=1), target="_blank"))
+        wait_title("form")
+        app.click_page()
+        wait_title("sent")
+        check([request[1] for request in seen(host, "/sent")] == ["POST"], "the form was not sent once")
+        check(sent == [b"field=kept"], f"the form sent {sent}")
+        app.press("close tab")
+        wait_title("form")
+    # WebView2 would load the first page without asking.
+    for trap in ({"popup": url("bad", "popup")}, {"link": url("bad", "link"), "target": "_blank"}):
+        app.go(url("a", "trap", **trap))
+        wait_title("trap")
+        app.click_page()
+        wait_title("Page blocked")
+        check_no("bad")
+        app.press("close tab")
+        wait_title("trap")
 
 
 def test_leaves_frames_and_forms_alone():
@@ -757,7 +1101,9 @@ def test_switches_to_an_open_tab():
 def saved(name):
     """What a file in the profile contains."""
     file = app.profile / name
-    return file.read_text() if file.exists() else ""
+    if not file.exists():
+        return ""
+    return read_shared(file) if WINDOWS else file.read_text()
 
 
 def test_searches_with_the_chosen_engine():
@@ -824,7 +1170,7 @@ def test_forgets_private_windows():
     try:
         check_kept("other", None)
     finally:
-        other.terminate()
+        close_window(other.pid) if WINDOWS else other.terminate()
         other.wait(20)
     app.stop()
     names = [url("a", name) for name in ("public", "again", "hidden", "secret", "private", "later", "other")]
@@ -882,11 +1228,19 @@ def test_survives_crashed_pages():
     wait_title("fragile")
     processes = wait_for("there are no processes of pages", app.processes_of_pages)
     for process in processes:
-        os.kill(process, signal.SIGKILL)
-    wait_title(f"a.{DOMAIN}")
+        # On Windows, every signal ends the process at once.
+        os.kill(process, signal.SIGTERM if WINDOWS else signal.SIGKILL)
+    if WINDOWS:
+        # WebView2 shows its own error, and the title stays. Only the toolbar gets a new process by itself.
+        wait_for("the toolbar did not come back", lambda: set(app.processes_of_pages()) - set(processes))
+        requests.clear()
+    else:
+        wait_title(f"a.{DOMAIN}")
     time.sleep(1)
     check(f'"a.{DOMAIN}"' not in saved("history.jsonl"), "the history has the title of the error")
     app.press("reload")
+    if WINDOWS:
+        wait_for("the page did not load again", lambda: seen("a", "/fragile"))
     wait_title("fragile")
     # The toolbar was gone, too.
     time.sleep(1)
@@ -923,18 +1277,23 @@ def test_renames_a_bookmark():
     right = left + width - max(24, (width - 800) // 2)
     app.click(right - 48, top + TITLE_BAR + 170)
     time.sleep(0.5)
-    app.script('keystroke "Great"') if MAC else output("xdotool", "type", "--delay", "5", "Great")
+    app.script('keystroke "Great"') if MAC else app.type("Great")
     time.sleep(0.3)
     app.screenshot("rename")
-    app.script("key code 36") if MAC else output("xdotool", "key", "Return")
+    app.script("key code 36") if MAC else app.key("Return")
     wait_for("the bookmark has its old title", lambda: '"title": "Great"' in saved("bookmarks.json"))
     app.press("bookmarks")
 
 
+def widths_of(name):
+    """How wide the page has been, from the first time that it told to the last."""
+    told = [parse_qs(urlparse(request[2]).query) for request in requests if f"/width?of={name}&" in request[2]]
+    return [int(query["is"][0]) for query in sorted(told, key=lambda query: float(query["at"][0]))]
+
+
 def width_of(name):
     """How wide the page was when it told that last."""
-    told = seen("a", f"/width?of={name}&") + seen("b", f"/width?of={name}&")
-    return int(told[-1][2].split("=")[-1]) if told else 0
+    return (widths_of(name) or [0])[-1]
 
 
 def test_keeps_the_size_of_each_site():
@@ -964,34 +1323,231 @@ def test_keeps_the_size_of_each_site():
     check(f"a.{DOMAIN}" not in saved("zoom.json"), "the normal size was saved")
 
 
+def levels():
+    """The size of each site that does not have the normal one."""
+    return json.loads(saved("zoom.json") or "{}")
+
+
+def check_size(name, host, full):
+    """Checks that the page has the size that Ferrium keeps for its site, also a little later."""
+    for _ in range(2):
+        try:
+            wait_for("", lambda: abs(width_of(name) - full / levels().get(f"{host}.{DOMAIN}", 1)) < 4)
+        except AssertionError:
+            check(False, f"the page {name!r} is {width_of(name)} wide, not {full} at the size in {levels()}")
+        time.sleep(0.7)
+
+
+def test_keeps_the_size_chosen_with_the_mouse_wheel():
+    if not WINDOWS:
+        # Only WebView2 zooms with the mouse wheel by itself.
+        return
+    app.start_anew()
+    app.go(url("a", "normal", size=1))
+    full = wait_for("the page did not tell its width", lambda: width_of("normal"))
+    wait_title("normal")
+    app.zoom_with_wheel(3)
+    wait_for("the size was not saved", lambda: levels().get(f"a.{DOMAIN}", 1) > 1.2)
+    check_size("normal", "a", full)
+    large = levels()
+    app.go(url("a", "links", size=1, link=url("a", "same", size=1, link=url("b", "other", size=1))))
+    wait_title("links")
+    check_size("links", "a", full)
+    app.click_page()
+    wait_title("same")
+    check_size("same", "a", full)
+    app.click_page()
+    wait_title("other")
+    check_size("other", "b", full)
+    for key, name, host in (("back", "same", "a"), ("forward", "other", "b"), ("back", "same", "a"),
+                            ("reload", "same", "a")):
+        requests.clear()
+        app.press(key)
+        wait_title(name)
+        check_size(name, host, full)
+    check(levels() == large, f"the sizes changed from {large} to {levels()}")
+
+
+def test_follows_a_fast_mouse_wheel():
+    if not WINDOWS:
+        # Only WebView2 zooms with the mouse wheel by itself.
+        return
+    app.start_anew()
+    app.go(url("a", "normal", size=1))
+    full = wait_for("the page did not tell its width", lambda: width_of("normal"))
+    wait_title("normal")
+    for steps in (6, -6) * 3:
+        requests.clear()
+        app.zoom_with_wheel(steps, pause=0.01)
+        time.sleep(1)
+        check_size("normal", "a", full)
+        widths = widths_of("normal")
+        check(widths == sorted(widths, reverse=steps > 0), f"the size jumped back: {widths}")
+        check((levels().get(f"a.{DOMAIN}", 1) > 1.4) == (steps > 0), f"the wheel led to {levels()}")
+
+
+def test_takes_the_mouse_wheel_while_a_page_loads():
+    if not WINDOWS:
+        # Only WebView2 zooms with the mouse wheel by itself.
+        return
+    app.start_anew()
+    app.go(url("a", "normal", size=1))
+    full = wait_for("the page did not tell its width", lambda: width_of("normal"))
+    wait_title("normal")
+    for _ in range(4):
+        app.press("zoom in")
+    check_size("normal", "a", full)
+    # The page is there, but still loads a picture.
+    for host in ("a", "b"):
+        before = levels()
+        app.go(url(host, f"slow{host}", size=1, wait=4))
+        wait_for("the page did not open", lambda: width_of(f"slow{host}"))
+        time.sleep(1)
+        app.zoom_with_wheel(-2 if host == "a" else 2)
+        wait_title(f"slow{host}")
+        check_size(f"slow{host}", host, full)
+        after = levels()
+        changed = {site for site in before.keys() | after.keys() if before.get(site) != after.get(site)}
+        check(changed == {f"{host}.{DOMAIN}"}, f"the sizes changed from {before} to {after}")
+
+    # The page before is still there.
+    before = levels()
+    app.go(url("a", "late", size=1, late=3))
+    time.sleep(1)
+    app.zoom_with_wheel(2)
+    wait_title("late")
+    check_size("late", "a", full)
+    after = levels()
+    check(after.get(f"a.{DOMAIN}") == before.get(f"a.{DOMAIN}"), f"the sizes changed from {before} to {after}")
+    check(after[f"b.{DOMAIN}"] > before[f"b.{DOMAIN}"], f"the size of the page before was lost: {before}, {after}")
+    app.go(url("b", "last", size=1))
+    wait_title("last")
+    check_size("last", "b", full)
+    app.press("zoom reset")
+    wait_for("the normal size was saved", lambda: f"b.{DOMAIN}" not in levels())
+    check_size("last", "b", full)
+    app.start_anew()
+
+
+def test_keeps_pages_running_after_alt():
+    if not WINDOWS:
+        # Only Windows looks for a menu when Alt is released, and pages would wait until that ends.
+        return
+    app.go(url("a", "clock", tick=1))
+    wait_title("clock")
+    app.click_page()
+    app.key("alt")
+    time.sleep(0.5)
+    requests.clear()
+    wait_for("the page stopped after Alt", lambda: len(seen("a", "/tick")) > 5, 5)
+    # The menu of the window still opens.
+    menu = lambda: user32.IsWindowVisible(wintypes.HWND(user32.FindWindowW("#32768", None)))
+    app.key("alt+space")
+    wait_for("the menu of the window did not open", menu)
+    app.key("Escape")
+    wait_for("the menu of the window did not close", lambda: not menu())
+    # As in other programs, the first press only closes the menu, and Windows still waits for a key.
+    app.key("Escape")
+    time.sleep(0.5)
+    requests.clear()
+    wait_for("the page stopped after the menu", lambda: len(seen("a", "/tick")) > 5, 5)
+
+
+def test_opens_a_maximized_window_again():
+    if not WINDOWS:
+        # The test has no window manager on Linux, and macOS has no keys for this.
+        return
+    maximized = lambda: user32.IsZoomed(wintypes.HWND(app.window()))
+    app.start_anew()
+    app.place(90, 70, 900, 620)
+    wait_for("the place was not saved", lambda: "[900.0,620.0]" in saved("window.json"))
+    app.key("super+Up")
+    # Its size follows a moment later.
+    wait_for("the window is not maximized", lambda: maximized() and app.bounds() != [90, 70, 900, 620])
+    whole = app.bounds()
+    time.sleep(1.5)
+    for _ in range(2):
+        app.stop()
+        app.start()
+        wait_title("home")
+        check(maximized(), "the window is not maximized anymore")
+        check(app.bounds() == whole, f"the window is at {app.bounds()}, not {whole}")
+    app.key("super+Down")
+    wait_for("the window is somewhere else", lambda: app.bounds() == [90, 70, 900, 620])
+    app.start_anew()
+
+
+def test_tells_which_site_is_in_fullscreen():
+    if not WINDOWS:
+        # The test has no window manager on Linux, and WebKit does this alone on macOS.
+        return
+    app.go(url("a", "video", fullscreen=1))
+    wait_title("video")
+    before = app.bounds()
+    app.click_page()
+    screen = [0, 0, *(round(user32.GetSystemMetrics(side) / app.scale()) for side in (0, 1))]
+    wait_for("the page is not in fullscreen", lambda: app.bounds() == screen)
+    app.move_mouse(200, 500)
+    # The button fills the top of the page, below the note.
+    noted = lambda: pixels_of_screen(20, 10, 1, 1) != pixels_of_screen(20, round(80 * app.scale()), 1, 1)
+    wait_for("there is no note", noted, 2)
+    app.screenshot("fullscreen")
+    time.sleep(1)
+    check(noted(), "the note went too early")
+    wait_for("the note stayed", lambda: not noted(), 5)
+    app.key("Escape")
+    wait_for("the page is still in fullscreen", lambda: app.bounds() == before)
+    # The toolbar is back, too.
+    app.go(url("a", "after"))
+    wait_title("after")
+
+
 def test_downloads_files():
     app.go(url("a", "before"))
     wait_title("before")
-    file = app.downloads / "test.bin"
+    # No file of the user has this name.
+    file = app.downloads / (f"{app.home.name}.bin" if WINDOWS else "test.bin")
     app.go(url("a", "file", name=file.name))
-    wait_for("the file was not saved", lambda: file.exists() and file.read_bytes() == b"data")
-    app.press("downloads")
-    time.sleep(1)
-    app.screenshot("downloads")
-    app.press("downloads")
-    wait_title("before")
+    try:
+        wait_for("the file was not saved", lambda: file.exists() and file.read_bytes() == b"data")
+        app.press("downloads")
+        time.sleep(1)
+        app.screenshot("downloads")
+        if WINDOWS:
+            # This is a window of WebView2, which only closes with Escape or its own button.
+            shown = app.front_window()
+            check(shown != app.window(), "the list of downloads did not open")
+            app.key("Escape")
+            wait_for("the list of downloads did not close", lambda: not user32.IsWindowVisible(wintypes.HWND(shown)))
+            wait_for("Ferrium is not in front", lambda: app.front_window() == app.window())
+        else:
+            app.press("downloads")
+        wait_title("before")
+    finally:
+        if WINDOWS:
+            file.unlink(missing_ok=True)
 
 
 def test_opens_a_private_window():
     app.start_anew()
     app.press("private window")
-    child = ["pgrep", "-P", str(app.process.pid), "-f", "--", "--private"]
-    window = int(wait_for("no private window opened", lambda: output(*child), 30))
+    if WINDOWS:
+        child = lambda: children(app.process.pid, "--private")
+    else:
+        child = lambda: output("pgrep", "-P", str(app.process.pid), "-f", "--", "--private")
+    window = int(wait_for("no private window opened", child, 30))
     try:
         if MAC:
             title = lambda: output("osascript", "-e", 'tell application "System Events" to get name of window 1 of '
                                    f"(first process whose unix id is {window})")
+        elif WINDOWS:
+            title = lambda: text_of(window_of(window))
         else:
             title = lambda: output("xdotool", "search", "--name", "Private - Ferrium$", "getwindowname")
         wait_for("the private window has no title", lambda: title() == "New tab - Private - Ferrium", 60)
     finally:
-        os.kill(window, signal.SIGTERM)
-        wait_for("the private window did not close", lambda: not output(*child))
+        close_window(window) if WINDOWS else os.kill(window, signal.SIGTERM)
+        wait_for("the private window did not close", lambda: not child())
         app.focus()
 
 
@@ -1025,6 +1581,8 @@ def main():
                 app.start_anew()
     finally:
         app.stop()
+        if WINDOWS:
+            wait_for("the profile is still in use", app.delete_profile, 30)
         shutil.rmtree(app.home, ignore_errors=True)
     print(f"{len(names or tests) - len(failed)} passed, {len(failed)} failed")
     sys.exit(bool(failed))

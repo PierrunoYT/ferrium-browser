@@ -221,7 +221,7 @@ cargo test
 | `src/picker.js` | Choosing an element of a page to hide |
 | `src/blocked.html` | Notice in place of a blocked page |
 | `assets/ublock/` | The scripts of uBlock Origin, and the program that converts them |
-| `tests/app.py` | Uses the running app on macOS and Linux, with clicks and key presses |
+| `tests/app.py` | Uses the running app, with clicks and key presses |
 | `src/profile.rs` | What the files in the browser profile share |
 | `src/reopen.rs` | What to open again after WebView2 crashed |
 | `src/start.rs` | Building the start page |

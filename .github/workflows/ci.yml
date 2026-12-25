@@ -200,6 +200,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - { system: Windows, runner: windows-latest, file: Ferrium-Setup.exe }
           - { system: macOS, runner: macos-latest, file: Ferrium.dmg }
           - { system: Linux, runner: instabox-medium, file: ferrium.deb }
     steps:
@@ -207,6 +208,15 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: ${{ matrix.file }}
+      - name: Use the app
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Start-Process .\Ferrium-Setup.exe '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru
+          if (-not $setup.WaitForExit(300000)) { throw 'The installer did not finish.' }
+          if ($setup.ExitCode) { throw "The installer failed with $($setup.ExitCode)." }
+          python -u tests/app.py "$env:LOCALAPPDATA\Programs\Ferrium\ferrium.exe"
       - name: Use the app
         if: runner.os == 'macOS'
         run: |
