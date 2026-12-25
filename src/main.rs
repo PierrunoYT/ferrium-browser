@@ -100,6 +100,8 @@ enum Command {
     CloseTab(TabId),
     CloseActiveTab,
     ReopenTab,
+    /// Opens the address of the active tab once more, next to it.
+    DuplicateTab,
     Navigate(String),
     Back,
     Forward,
@@ -1516,6 +1518,13 @@ impl App {
                     if index <= self.active {
                         self.active += 1;
                     }
+                    self.select(index)?;
+                }
+            }
+            Command::DuplicateTab => {
+                if let Some(tab) = self.tabs[self.active].save() {
+                    let index = self.active + 1;
+                    self.tabs.insert(index, self.factory.restore(&tab));
                     self.select(index)?;
                 }
             }

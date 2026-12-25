@@ -10,6 +10,7 @@ Notable changes to Ferrium are listed here. The format follows
 
 - The address bar can use another search engine for a single search: type its name first, such as
   `@bing ferrets`.
+- Ctrl+Shift+K (⇧⌘K on macOS) opens the page of the tab once more in a new tab next to it.
 
 ## [0.4.0] - 2026-12-25
 

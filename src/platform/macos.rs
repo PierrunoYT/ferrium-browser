@@ -247,6 +247,7 @@ fn menu(commands: &mut Vec<(MenuId, Command)>) -> muda::Result<Menu> {
                 Code::KeyT,
                 Command::ReopenTab,
             ),
+            &item("Duplicate Tab", cmd | Modifiers::SHIFT, Code::KeyK, Command::DuplicateTab),
             &separator(),
             &item("Close Tab", cmd, Code::KeyW, Command::CloseActiveTab),
             &separator(),

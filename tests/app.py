@@ -237,9 +237,9 @@ class App:
                    "new tab": 'keystroke "t"', "first tab": 'keystroke "1"', "second tab": 'keystroke "2"',
                    "last tab": 'keystroke "9"', "settings": 'keystroke ","', "move left": "key code 116", "move right": "key code 121",
                    "mute": 'keystroke "m"', "private window": 'keystroke "n"',
-                   "downloads": 'keystroke "l"'}[action]
+                   "downloads": 'keystroke "l"', "duplicate": 'keystroke "k"'}[action]
             held = ("{control down, shift down}" if action.startswith("move")
-                    else "{command down, shift down}" if action == "private window"
+                    else "{command down, shift down}" if action in ("private window", "duplicate")
                     else "{command down, option down}" if action == "downloads"
                     else "control down" if action == "mute" else "command down")
             self.script(f"{key} using {held}")
@@ -249,7 +249,7 @@ class App:
                                       "first tab": "ctrl+1", "second tab": "ctrl+2", "last tab": "ctrl+9",
                                       "settings": "ctrl+comma", "move left": "ctrl+shift+Prior", "move right": "ctrl+shift+Next",
                                       "mute": "ctrl+m", "private window": "ctrl+shift+n",
-                                      "downloads": "ctrl+j"}[action])
+                                      "downloads": "ctrl+j", "duplicate": "ctrl+shift+k"}[action])
 
     def arrow_down(self):
         self.script("key code 125") if MAC else output("xdotool", "key", "Down")
@@ -554,6 +554,17 @@ def test_moves_tabs():
     app.focus()
     time.sleep(0.5)
     check_tabs("green", "blue", "red")
+
+
+def test_duplicates_a_tab():
+    open_tabs("red", "green")
+    app.press("first tab")
+    wait_title("red")
+    requests.clear()
+    app.press("duplicate")
+    wait_for("the page did not load once more", lambda: seen("a", "/red"))
+    wait_title("red")
+    check_tabs("red", "red", "green")
 
 
 def test_mutes_a_tab():
