@@ -169,17 +169,20 @@ pub fn keep_for_downloads(tab: &WebView, hooks: &Hooks, proxy: &EventLoopProxy<U
     if hooks.downloads.borrow().is_empty() {
         return false;
     }
-    if tab.set_visible(false).is_err() {
-        // A link opened the tab for a file. WebView2 has closed the page itself, which does not tell anymore.
-        for (url, path) in hooks.downloads.take() {
-            watch_download(url, path, proxy);
+    let exists = tab.set_visible(false).is_ok();
+    if !exists || hooks.opening.get() {
+        // A link opened the tab for a file. Some versions of WebView2 close such a page themselves, now or in a
+        // moment, and then it does not tell anymore.
+        for (url, path) in &*hooks.downloads.borrow() {
+            watch_download(url.clone(), path.clone(), proxy);
         }
-        return false;
     }
-    // The page itself is closed for the user, so it must not go on. If it objects, it is at least quiet.
-    let _ = set_muted(tab, true);
-    let _ = tab.load_url("about:blank");
-    true
+    if exists {
+        // The page itself is closed for the user, so it must not go on. If it objects, it is at least quiet.
+        let _ = set_muted(tab, true);
+        let _ = tab.load_url("about:blank");
+    }
+    exists
 }
 
 /// Reports the end of a download that WebView2 does not report. Until then, nobody else can write to its file, and
@@ -189,18 +192,16 @@ fn watch_download(url: String, path: PathBuf, proxy: &EventLoopProxy<UserEvent>)
     thread::spawn(move || {
         let sender = sender;
         // WebView2 makes the file a little later than it reports the download.
-        let mut missing_until = Some(Instant::now() + Duration::from_secs(5));
+        let mut end = Instant::now() + Duration::from_secs(5);
         let success = loop {
             match File::options().write(true).open(&path) {
+                Ok(_) => break true,
                 Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION.0 as i32) => {
-                    missing_until = None;
+                    end = Instant::now() + Duration::from_secs(1);
                 }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    if missing_until.is_none_or(|end| Instant::now() > end) {
-                        break false;
-                    }
-                }
-                _ => break true,
+                // While Windows deletes a file, it denies access to it.
+                Err(error) if Instant::now() > end => break error.kind() != io::ErrorKind::NotFound,
+                Err(_) => {}
             }
             thread::sleep(Duration::from_millis(200));
         };
@@ -672,7 +673,7 @@ pub fn attach_tab(
             &mut token,
         )?;
 
-        let (events, running) = (proxy.clone(), hooks.downloads.clone());
+        let (events, running, opening) = (proxy.clone(), hooks.downloads.clone(), hooks.opening.clone());
         webview.cast::<ICoreWebView2_4>()?.add_DownloadStarting(
             &DownloadStartingEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
@@ -681,8 +682,14 @@ pub fn attach_tab(
                 download.Uri(&mut url)?;
                 args.ResultFilePath(&mut path)?;
                 let (url, path) = (take_pwstr(url), PathBuf::from(take_pwstr(path)));
+                // The window of WebView2 would cover the page, and stays empty in some versions.
+                args.SetHandled(true)?;
                 let _ = events.send_event(UserEvent::DownloadStarted(url.clone(), path.clone()));
                 running.borrow_mut().push((url.clone(), path.clone()));
+                if opening.get() {
+                    // The tab has no page and will not get one.
+                    let _ = events.send_event(UserEvent::Closed(id));
+                }
                 let (ended, running) = (events.clone(), running.clone());
                 download.add_StateChanged(
                     &StateChangedEventHandler::create(Box::new(move |download, _| {
@@ -699,7 +706,6 @@ pub fn attach_tab(
                     })),
                     &mut 0,
                 )
-                // WebView2 may still show its own window, which also warns about dangerous files.
             })),
             &mut token,
         )?;
@@ -742,9 +748,10 @@ pub fn attach_tab(
                 args.IsUserInitiated(&mut user_initiated)?;
                 let (mut page, mut url) = (PWSTR::null(), PWSTR::null());
                 webview.Source(&mut page)?;
+                let page = take_pwstr(page);
                 args.Uri(&mut url)?;
                 let url = take_pwstr(url);
-                if user_initiated.as_bool() && !blocker.blocks_popup(&take_pwstr(page), &url) {
+                if user_initiated.as_bool() && !blocker.blocks_popup(&page, &url) {
                     let deferral = args.GetDeferral()?;
                     let request = PopupRequest { args, deferral };
                     let _ = events.send_event(UserEvent::NewWindow(request));

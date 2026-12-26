@@ -1534,7 +1534,7 @@ def test_downloads_files():
 
 def test_downloads_files_from_a_new_tab():
     if not WINDOWS:
-        # Only WebView2 closes the tab itself, before the file is complete.
+        # WebKit leaves an empty tab.
         return
     file = app.downloads / f"{app.home.name}-tab.bin"
     app.go(url("a", "opener", link=url("a", "file", name=file.name), target="_blank"))

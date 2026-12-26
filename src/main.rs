@@ -1704,9 +1704,19 @@ impl App {
                 self.notify(&format!("Downloading {name}"))?;
             }
             UserEvent::Downloaded { url, path, success } => {
-                #[cfg(windows)]
-                self.closed_pages.retain(|page| !page.hooks.downloads.borrow().is_empty());
                 let name = self.downloads.finish(&url, path.as_deref(), success);
+                #[cfg(windows)]
+                {
+                    self.closed_pages.retain(|page| {
+                        let mut running = page.hooks.downloads.borrow_mut();
+                        running.retain(|(_, file)| Some(file) != path.as_ref());
+                        !running.is_empty()
+                    });
+                    // Both the page and its file may tell, or the user has removed the download from the list.
+                    if name.is_none() {
+                        return Ok(true);
+                    }
+                }
                 self.refresh_downloads()?;
                 self.notify(&match name {
                     _ if !success => "Download failed".to_owned(),
