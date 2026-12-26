@@ -1142,6 +1142,8 @@ def test_forgets_private_windows():
     wait_for("the page did not tell what it had kept", lambda: seen("a", "/stored?by=public&"))
     wait_title("public")
     requests.clear()
+    # WebKit saves what a page keeps a moment later.
+    time.sleep(1)
     app.stop()
     app.start("--private", url("a", "hidden"))
     wait_title("hidden")
