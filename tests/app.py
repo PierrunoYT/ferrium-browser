@@ -1484,7 +1484,11 @@ def test_opens_a_maximized_window_again():
         wait_title("home")
         check(maximized(), "the window is not maximized anymore")
         check(app.bounds() == whole, f"the window is at {app.bounds()}, not {whole}")
-    app.key("super+Down")
+    for _ in range(3):
+        # Windows sometimes misses this key. Once more would minimize the window.
+        if maximized():
+            app.key("super+Down")
+            time.sleep(2)
     wait_for("the window is somewhere else", lambda: app.bounds() == [90, 70, 900, 620])
     app.start_anew()
 
