@@ -1,6 +1,6 @@
 [package]
 name = "ferrium-browser"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 rust-version = "1.92"
 description = "Ferrium, an open-source browser built in Rust"
