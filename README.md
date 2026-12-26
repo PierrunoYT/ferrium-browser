@@ -159,6 +159,7 @@ later ones.
 | Ctrl+L, Alt+D, F6 | ⌘L | Go to the address bar |
 | Alt+Left, Alt+Right | ⌘[, ⌘] | Back, forward |
 | Ctrl+R, F5 | ⌘R | Reload |
+| Ctrl+Shift+R, Ctrl+F5 | ⇧⌘R | Reload without the cache |
 | Ctrl+F | ⌘F | Find text in the page |
 | F3, Shift+F3 | ⌘G, ⇧⌘G | Next match, previous match |
 | Ctrl+D | ⌘D | Add or remove a bookmark |

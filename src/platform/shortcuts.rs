@@ -48,6 +48,7 @@ pub fn shortcut(key: Key, modifiers: Modifiers) -> Option<Command> {
         }
         (true, false, false, Char('9')) => Command::SelectLastTab,
         (true, false, false, Char('r')) | (false, false, false, Function(5)) => Command::Reload,
+        (true, true, false, Char('r')) | (true, false, false, Function(5)) => Command::ReloadWithoutCache,
         (false, false, true, Left) => Command::Back,
         (false, false, true, Right) => Command::Forward,
         (false, false, false, Function(11)) => Command::ToggleFullscreen,

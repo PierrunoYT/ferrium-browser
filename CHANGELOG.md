@@ -6,6 +6,10 @@ Notable changes to Ferrium are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Ctrl+Shift+R, or ⇧⌘R on macOS, reloads a page without the cache, so that it shows the latest version of everything.
+
 ## [1.0.1] - 2026-12-26
 
 ### Fixed

@@ -336,6 +336,12 @@ fn menu(commands: &mut Vec<(MenuId, Command)>) -> muda::Result<Menu> {
         true,
         &[
             &item("Reload Page", cmd, Code::KeyR, Command::Reload),
+            &item(
+                "Reload Without Cache",
+                cmd | Modifiers::SHIFT,
+                Code::KeyR,
+                Command::ReloadWithoutCache,
+            ),
             &separator(),
             &item("Actual Size", cmd, Code::Digit0, Command::ZoomReset),
             &zoom_in,

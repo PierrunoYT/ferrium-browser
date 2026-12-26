@@ -277,6 +277,8 @@ class Server(BaseHTTPRequestHandler):
             content += '<button onclick="document.documentElement.requestFullscreen()">fullscreen</button>'
         if "tick" in query:
             content += '<script>setInterval(() => fetch("tick?" + performance.now()), 100);</script>'
+        if "cached" in query:
+            content += '<script src="cached.js"></script>'
         if "wait" in query:
             # Keeps the page loading while it is there already.
             content += f'<img src="picture?late={query["wait"]}">'
@@ -303,6 +305,8 @@ class Server(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
+        if name == "cached.js":
+            self.send_header("Cache-Control", "max-age=3600")
         if "keep" in query:
             self.send_header("Set-Cookie", f"kept={name}; Max-Age=86400")
         self.end_headers()
@@ -486,9 +490,10 @@ class App:
                    "mute": 'keystroke "m"', "private window": 'keystroke "n"',
                    "downloads": 'keystroke "l"', "duplicate": 'keystroke "k"', "reopen": 'keystroke "t"',
                    "zoom in": 'keystroke "="', "zoom reset": 'keystroke "0"', "bookmark": 'keystroke "d"',
-                   "bookmarks": 'keystroke "b"'}[action]
+                   "bookmarks": 'keystroke "b"', "reload without cache": 'keystroke "r"'}[action]
             held = ("{control down, shift down}" if action.startswith("move")
-                    else "{command down, shift down}" if action in ("private window", "duplicate", "reopen")
+                    else "{command down, shift down}" if action in ("private window", "duplicate", "reopen",
+                                                                    "reload without cache")
                     else "{command down, option down}" if action in ("downloads", "bookmarks")
                     else "control down" if action == "mute" else "command down")
             self.script(f"{key} using {held}")
@@ -501,7 +506,7 @@ class App:
                       "downloads": "ctrl+j", "duplicate": "ctrl+shift+k",
                       "reopen": "ctrl+shift+t", "zoom in": "ctrl+equal",
                       "zoom reset": "ctrl+0", "bookmark": "ctrl+d",
-                      "bookmarks": "ctrl+shift+o"}[action])
+                      "bookmarks": "ctrl+shift+o", "reload without cache": "ctrl+shift+r"}[action])
 
     def type(self, text):
         """Types text on Windows and Linux."""
@@ -837,6 +842,20 @@ def test_shows_an_error_for_a_missing_server():
     check("missing" not in saved("history.jsonl"), "the history has a page that did not open")
     app.press("back")
     wait_title("before")
+
+
+def test_reloads_without_the_cache():
+    # On macOS, the cache may still have the script from another run of this test.
+    app.go(url("a", "one", cached=1))
+    wait_title("one")
+    requests.clear()
+    app.go(url("a", "two", cached=1))
+    wait_title("two")
+    check_no("a", "/cached.js")
+    app.press("reload without cache")
+    wait_for("the script came from the cache", lambda: seen("a", "/cached.js"))
+    check(len(seen("a", "/two")) == 2, "the page did not load again")
+    wait_title("two")
 
 
 def test_opens_a_blocked_page_with_the_shield():

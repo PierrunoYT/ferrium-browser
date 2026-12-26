@@ -125,6 +125,8 @@ enum Command {
     Back,
     Forward,
     Reload,
+    /// Asks the site for everything again, also for what is in the cache.
+    ReloadWithoutCache,
     Stop,
     FocusAddress,
     ToggleFullscreen,
@@ -1818,13 +1820,14 @@ impl App {
                 | Command::Back
                 | Command::Forward
                 | Command::Reload
+                | Command::ReloadWithoutCache
                 | Command::Print
                 | Command::PickElement
                 | Command::ToggleFullscreen
         ) {
             self.hide_panel()?;
         }
-        if matches!(command, Command::Navigate(_) | Command::Reload) {
+        if matches!(command, Command::Navigate(_) | Command::Reload | Command::ReloadWithoutCache) {
             self.tabs[self.active].failed = None;
         }
         if command == Command::Ready && self.fullscreen_note.is_some() {
@@ -1946,6 +1949,12 @@ impl App {
             Command::Back => page.go_back()?,
             Command::Forward => page.go_forward()?,
             Command::Reload => page.reload()?,
+            Command::ReloadWithoutCache => {
+                let tab = &self.tabs[self.active];
+                if let Some(Page { webview, hooks, .. }) = &tab.page {
+                    platform::reload_without_cache(webview, hooks, &tab.url)?;
+                }
+            }
             Command::Stop => platform::stop(page)?,
             Command::Print => page.print()?,
             Command::ZoomIn => self.zoom(zoom::larger)?,
