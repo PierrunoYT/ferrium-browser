@@ -24,6 +24,7 @@ Notable changes to Ferrium are listed here. The format follows
 - On Windows, a window that is partly off the left or top edge of the screen opens there again.
 - Leaving fullscreen with F11 right after a site went fullscreen also hides the note about it.
 - The address bar, bookmarks and history leave out the user name and password of `view-source:` addresses, too.
+- Clicking "Rename" again saves the new title of a bookmark.
 
 ## [1.0.0] - 2026-12-26
 

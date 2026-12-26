@@ -540,7 +540,9 @@
       const rename = document.createElement("button");
       rename.title = rename.ariaLabel = "Rename";
       rename.innerHTML = '<svg viewBox="0 0 16 16"><path d="M3 13l.7-3L11 2.700l2.300 2.300L6 12.300z"/></svg>';
-      rename.onclick = () => renameItem(open, title, url);
+      // A second click saves the title. Without this, the field would lose the keyboard and close before.
+      rename.onmousedown = event => { if (!open.isConnected) event.preventDefault(); };
+      rename.onclick = () => { if (open.isConnected) renameItem(open, url); else item.firstChild.blur(); };
       item.append(rename);
     }
     if (waiting) {
@@ -555,7 +557,8 @@
   }
 
   // Shows a field for the title in place of the bookmark.
-  function renameItem(open, title, url) {
+  function renameItem(open, url) {
+    const title = open.firstChild.textContent;
     const field = document.createElement("input");
     field.ariaLabel = "Title";
     field.value = title;
@@ -565,7 +568,11 @@
       if (done) return;
       done = true;
       field.replaceWith(open);
-      if (save && field.value !== title) send("renameBookmark", { url, title: field.value });
+      if (save && field.value !== title) {
+        // Ferrium sends the list again, but a moment later.
+        open.firstChild.textContent = field.value || url;
+        send("renameBookmark", { url, title: field.value });
+      }
     };
     field.onblur = () => finish(true);
     field.onkeydown = event => {
