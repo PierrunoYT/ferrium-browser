@@ -1435,14 +1435,21 @@ impl App {
         self.render()
     }
 
-    /// Takes over the settings that another window has changed.
+    /// Takes over the settings and bookmarks that another window has changed.
     fn reload_settings(&mut self) -> wry::Result<()> {
         self.next_settings_check = Instant::now() + SETTINGS_CHECK;
         let before = self.settings.get();
         self.settings.reload();
         let settings = self.settings.get();
-        if settings.search != before.search {
+        let bookmarks_changed = self.bookmarks.reload().unwrap_or_else(|error| {
+            eprintln!("ferrium: cannot read the bookmarks: {error}");
+            false
+        });
+        if bookmarks_changed || settings.search != before.search {
             self.fill_start_pages()?;
+        }
+        if bookmarks_changed && self.panel == Some(Panel::Bookmarks) {
+            self.call_shell("refreshPanel", &())?;
         }
         let zoom_changed = self.zoom_levels.reload();
         if zoom_changed {
@@ -1456,7 +1463,8 @@ impl App {
                 self.call_shell("refreshPanel", &())?;
             }
         }
-        if blocker_changed || zoom_changed || settings != before { self.render() } else { Ok(()) }
+        let changed = bookmarks_changed || blocker_changed || zoom_changed || settings != before;
+        if changed { self.render() } else { Ok(()) }
     }
 
     /// A private window leaves this to the others.

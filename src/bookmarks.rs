@@ -56,11 +56,12 @@ impl Bookmarks {
         })
     }
 
-    /// Takes over what another running Ferrium has changed.
-    pub fn reload(&mut self) -> io::Result<()> {
-        let _lock = lock(&self.path)?;
-        self.list = read(&self.path)?;
-        Ok(())
+    /// Takes over what another running Ferrium has changed. Returns whether it has.
+    pub fn reload(&mut self) -> io::Result<bool> {
+        let list = read(&self.path)?;
+        let changed = list != self.list;
+        self.list = list;
+        Ok(changed)
     }
 
     /// Adds bookmarks from a file of another browser. Returns how many Ferrium can open, and how many of these
@@ -191,8 +192,9 @@ mod tests {
         assert_eq!(one.list(), [bookmark("a"), bookmark("b")]);
         one.remove("https://a.test/").unwrap();
         assert_eq!(Bookmarks::open(&folder).list(), [bookmark("b")]);
-        two.reload().unwrap();
+        assert!(two.reload().unwrap());
         assert_eq!(two.list(), [bookmark("b")]);
+        assert!(!two.reload().unwrap());
 
         two.rename("https://b.test/", " My\n page ").unwrap();
         // The other window has removed this one.

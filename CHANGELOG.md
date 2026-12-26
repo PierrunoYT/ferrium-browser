@@ -19,6 +19,7 @@ Notable changes to Ferrium are listed here. The format follows
 - On Windows, the list of downloads asks before it keeps a program or another type of file that can harm the
   computer. Before, such a download could wait forever.
 - The Windows installer only runs the setup of WebView2 that it downloads if Microsoft has signed it.
+- Bookmarks that you change in one window also change in the others, as soon as you go there.
 - Ferrium remembers where its window was if you maximize it right after moving it.
 - On Windows, a window that is partly off the left or top edge of the screen opens there again.
 
