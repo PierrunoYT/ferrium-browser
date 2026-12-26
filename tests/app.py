@@ -1525,19 +1525,28 @@ def test_downloads_files():
         app.press("downloads")
         time.sleep(1)
         app.screenshot("downloads")
-        if WINDOWS:
-            # This is a window of WebView2, which only closes with Escape or its own button.
-            shown = app.front_window()
-            check(shown != app.window(), "the list of downloads did not open")
-            app.key("Escape")
-            wait_for("the list of downloads did not close", lambda: not user32.IsWindowVisible(wintypes.HWND(shown)))
-            wait_for("Ferrium is not in front", lambda: app.front_window() == app.window())
-        else:
-            app.press("downloads")
+        app.press("downloads")
         wait_title("before")
     finally:
         if WINDOWS:
             file.unlink(missing_ok=True)
+
+
+def test_downloads_files_from_a_new_tab():
+    if not WINDOWS:
+        # Only WebView2 closes the tab itself, before the file is complete.
+        return
+    file = app.downloads / f"{app.home.name}-tab.bin"
+    app.go(url("a", "opener", link=url("a", "file", name=file.name), target="_blank"))
+    wait_title("opener")
+    app.click_page()
+    try:
+        wait_for("the file was not saved", lambda: file.exists() and file.read_bytes() == b"data")
+        wait_title("opener")
+        app.go(url("a", "after"))
+        wait_title("after")
+    finally:
+        file.unlink(missing_ok=True)
 
 
 def test_opens_a_private_window():

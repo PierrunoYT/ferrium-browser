@@ -11,7 +11,6 @@ mod address;
 mod blocker;
 mod bookmarks;
 mod directives;
-#[cfg(not(windows))]
 mod downloads;
 mod engine;
 #[cfg(not(target_os = "macos"))]
@@ -169,7 +168,6 @@ enum Command {
     /// Has the system open links with Ferrium.
     BecomeDefaultBrowser,
     /// Shows a downloaded file in its folder.
-    #[cfg(not(windows))]
     ShowDownload(std::path::PathBuf),
     /// Opens the page with the latest version.
     ShowNewVersion,
@@ -327,10 +325,8 @@ enum UserEvent {
     #[cfg(windows)]
     EngineCrashed,
     /// The download from this address has ended.
-    #[cfg(not(windows))]
     Downloaded { url: String, path: Option<std::path::PathBuf>, success: bool },
     /// A download goes to this file.
-    #[cfg(not(windows))]
     DownloadStarted(String, std::path::PathBuf),
     /// Another Ferrium may have handed addresses over.
     #[cfg(not(target_os = "macos"))]
@@ -621,7 +617,7 @@ impl TabFactory {
     }
 }
 
-/// Saves downloads to the Downloads folder. On Windows, WebView2 does this and shows its own list.
+/// Saves downloads to the Downloads folder. On Windows, WebView2 does this.
 #[cfg(not(windows))]
 fn with_downloads<'a>(
     builder: WebViewBuilder<'a>,
@@ -667,8 +663,10 @@ struct App {
     zoom_levels: ZoomLevels,
     next_settings_check: Instant,
     latest: LatestVersion,
-    #[cfg(not(windows))]
     downloads: downloads::Downloads,
+    /// The pages of closed tabs with running downloads.
+    #[cfg(windows)]
+    closed_pages: Vec<Page>,
     /// Tells when another Ferrium hands addresses over. Only the window that keeps its tabs takes them.
     #[cfg(not(target_os = "macos"))]
     _handover: Option<platform::FolderWatch>,
@@ -787,8 +785,9 @@ impl App {
             zoom_levels: ZoomLevels::open(&folder, private),
             next_settings_check: Instant::now() + SETTINGS_CHECK,
             latest: LatestVersion::open(&folder),
-            #[cfg(not(windows))]
             downloads: Default::default(),
+            #[cfg(windows)]
+            closed_pages: Vec::new(),
             #[cfg(not(target_os = "macos"))]
             _handover: None,
             panel: None,
@@ -1086,9 +1085,17 @@ impl App {
         if index == self.active && self.tabs.len() > 1 {
             self.wake(if index + 1 < self.tabs.len() { index + 1 } else { index - 1 })?;
         }
-        self.tabs.remove(index);
+        let page = self.tabs.remove(index).page;
+        #[cfg(not(windows))]
+        drop(page);
         if self.tabs.is_empty() {
             return Ok(false);
+        }
+        #[cfg(windows)]
+        if let Some(page) = page
+            && platform::keep_for_downloads(&page.webview, &page.hooks, &self.factory.proxy)
+        {
+            self.closed_pages.push(page);
         }
         if index == self.active {
             self.select(index.min(self.tabs.len() - 1))?;
@@ -1222,7 +1229,6 @@ impl App {
     fn fill_panel(&self, query: &str) -> wry::Result<()> {
         let search = Search::new(query);
         let allowed_sites;
-        #[cfg(not(windows))]
         let downloads: Vec<(String, String, Option<&str>)>;
         let items: Vec<PanelItem> = match self.panel {
             Some(Panel::Bookmarks) => self
@@ -1241,7 +1247,6 @@ impl App {
                     PanelItem { title: &page.title, url: &page.url, time, note: None }
                 })
                 .collect(),
-            #[cfg(not(windows))]
             Some(Panel::Downloads) => {
                 downloads = self
                     .downloads
@@ -1261,9 +1266,6 @@ impl App {
                     .map(|(title, url, note)| PanelItem { title, url, time: None, note: *note })
                     .collect()
             }
-            // `TogglePanel` shows the list of WebView2 instead.
-            #[cfg(windows)]
-            Some(Panel::Downloads) => return Ok(()),
             Some(Panel::AdBlocking) => {
                 allowed_sites = self.factory.blocker.allowed_sites();
                 let sites = allowed_sites.iter().filter(|site| search.matches(site, ""));
@@ -1695,13 +1697,15 @@ impl App {
                     Some(tabs.map(|tab| tab.url).filter(|url| !url.is_empty()).collect());
                 return Ok(false);
             }
-            #[cfg(not(windows))]
             UserEvent::DownloadStarted(url, path) => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 self.downloads.start(url, path);
                 self.refresh_downloads()?;
+                self.notify(&format!("Downloading {name}"))?;
             }
-            #[cfg(not(windows))]
             UserEvent::Downloaded { url, path, success } => {
+                #[cfg(windows)]
+                self.closed_pages.retain(|page| !page.hooks.downloads.borrow().is_empty());
                 let name = self.downloads.finish(&url, path.as_deref(), success);
                 self.refresh_downloads()?;
                 self.notify(&match name {
@@ -1888,13 +1892,6 @@ impl App {
                     self.call_shell("refreshPanel", &())?;
                 }
             }
-            #[cfg(windows)]
-            Command::TogglePanel(Panel::Downloads) => {
-                self.hide_panel()?;
-                if platform::show_downloads(self.tabs[self.active].webview()).is_err() {
-                    self.notify("Your WebView2 Runtime is too old to show the downloads")?;
-                }
-            }
             Command::TogglePanel(panel) if self.panel == Some(panel) => self.hide_panel()?,
             Command::TogglePanel(panel) => self.show_panel(panel)?,
             Command::HidePanel => self.hide_panel()?,
@@ -1903,17 +1900,13 @@ impl App {
                 Some(Panel::Bookmarks) => self.change_bookmarks(|bookmarks| bookmarks.remove(&url))?,
                 Some(Panel::History) => self.change_history(|history| history.remove(&url))?,
                 Some(Panel::AdBlocking) => self.change_blocking(self.factory.blocker.remove_site(&url))?,
-                #[cfg(not(windows))]
                 Some(Panel::Downloads) => self.downloads.remove(url.as_ref()),
-                #[cfg(windows)]
-                Some(Panel::Downloads) => {}
                 Some(Panel::Settings) | None => {}
             },
             Command::RenameBookmark { url, title } => {
                 self.change_bookmarks(|bookmarks| bookmarks.rename(&url, &title))?;
                 self.call_shell("refreshPanel", &())?;
             }
-            #[cfg(not(windows))]
             Command::ShowDownload(path) => {
                 if !path.exists() {
                     self.notify("This file is not there anymore")?;
@@ -2045,7 +2038,6 @@ impl App {
         Ok(true)
     }
 
-    #[cfg(not(windows))]
     fn refresh_downloads(&self) -> wry::Result<()> {
         if self.panel == Some(Panel::Downloads) { self.call_shell("refreshPanel", &()) } else { Ok(()) }
     }

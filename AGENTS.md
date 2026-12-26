@@ -38,7 +38,7 @@ it, never end the process yourself.
 |`src/settings.rs`|Settings, except for those of the ad blocker|
 |`src/version.rs`|Looking for a new version|
 |`src/zoom.rs`|Keeping the size of each site|
-|`src/downloads.rs`|The list of downloads on macOS and Linux|
+|`src/downloads.rs`|The list of downloads|
 |`src/handover.rs`|Handing addresses to a Ferrium that runs already|
 |`src/profile.rs`|What the files in the browser profile share|
 |`src/reopen.rs`|What to open again after WebView2 crashed|

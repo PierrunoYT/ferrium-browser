@@ -11,6 +11,9 @@ Notable changes to Ferrium are listed here. The format follows
 - On Windows, Ctrl+clicking a link opens its page again if the ad blocker cleans the address. The tab stayed empty.
 - On Windows, a site no longer sees the parts of an address that only serve tracking when a link opens a new tab.
   It learns which page the visit comes from, as in other browsers.
+- On Windows, the list of downloads shows your downloads, also those of tabs that have closed since. The one of
+  WebView2, which Ferrium showed before, can stay empty.
+- A note tells when a download starts.
 
 ## [1.0.0] - 2026-12-26
 

@@ -24,15 +24,16 @@ use tao::{
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, ClearBrowsingDataCompletedHandler,
-    ContainsFullScreenElementChangedEventHandler,
-    FocusChangedEventHandler, HistoryChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler,
-    Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler,
-    NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler, SourceChangedEventHandler, WindowCloseRequestedEventHandler,
-    ZoomFactorChangedEventHandler,
-    take_pwstr,
+    ContainsFullScreenElementChangedEventHandler, DownloadStartingEventHandler, FocusChangedEventHandler,
+    HistoryChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler,
+    Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    NewWindowRequestedEventHandler, ProcessFailedEventHandler, SourceChangedEventHandler,
+    StateChangedEventHandler, WindowCloseRequestedEventHandler, ZoomFactorChangedEventHandler, take_pwstr,
 };
 use windows::{
-    Win32::Foundation::{E_INVALIDARG, HANDLE, HWND, LPARAM, LRESULT, POINT, WAIT_OBJECT_0, WPARAM},
+    Win32::Foundation::{
+        E_INVALIDARG, ERROR_SHARING_VIOLATION, HANDLE, HWND, LPARAM, LRESULT, POINT, WAIT_OBJECT_0, WPARAM,
+    },
     Win32::Storage::FileSystem::{
         FILE_NOTIFY_CHANGE_FILE_NAME, FindFirstChangeNotificationW, FindNextChangeNotification,
     },
@@ -40,8 +41,8 @@ use windows::{
     Win32::UI::{
         Input::KeyboardAndMouse::*,
         Shell::{
-            DefSubclassProc, FOLDERID_Downloads, KF_FLAG_DEFAULT, SHGetKnownFolderPath, SetWindowSubclass,
-            ShellExecuteW,
+            DefSubclassProc, FOLDERID_Downloads, ILCreateFromPathW, ILFree, KF_FLAG_DEFAULT,
+            SHGetKnownFolderPath, SHOpenFolderAndSelectItems, SetWindowSubclass, ShellExecuteW,
         },
         WindowsAndMessaging::{
             ASFW_ANY, AllowSetForegroundWindow, AppendMenuW, CreatePopupMenu, DestroyMenu, DestroyWindow,
@@ -162,9 +163,61 @@ pub fn data_dir() -> Option<PathBuf> {
     Some(PathBuf::from(env::var_os("LOCALAPPDATA")?).join("Ferrium"))
 }
 
-/// Shows the list that WebView2 keeps, next to the page.
-pub fn show_downloads(tab: &WebView) -> wry::Result<()> {
-    Ok(unsafe { tab.webview().cast::<ICoreWebView2_9>()?.OpenDefaultDownloadDialog() }?)
+/// Hides the page of a closed tab if it has running downloads. Returns whether to keep it until they end, as only
+/// their page tells.
+pub fn keep_for_downloads(tab: &WebView, hooks: &Hooks, proxy: &EventLoopProxy<UserEvent>) -> bool {
+    if hooks.downloads.borrow().is_empty() {
+        return false;
+    }
+    if tab.set_visible(false).is_err() {
+        // A link opened the tab for a file. WebView2 has closed the page itself, which does not tell anymore.
+        for (url, path) in hooks.downloads.take() {
+            watch_download(url, path, proxy);
+        }
+        return false;
+    }
+    // The page itself is closed for the user, so it must not go on. If it objects, it is at least quiet.
+    let _ = set_muted(tab, true);
+    let _ = tab.load_url("about:blank");
+    true
+}
+
+/// Reports the end of a download that WebView2 does not report. Until then, nobody else can write to its file, and
+/// WebView2 deletes that if the download fails.
+fn watch_download(url: String, path: PathBuf, proxy: &EventLoopProxy<UserEvent>) {
+    let sender = Sender(proxy.clone());
+    thread::spawn(move || {
+        let sender = sender;
+        // WebView2 makes the file a little later than it reports the download.
+        let mut missing_until = Some(Instant::now() + Duration::from_secs(5));
+        let success = loop {
+            match File::options().write(true).open(&path) {
+                Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION.0 as i32) => {
+                    missing_until = None;
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    if missing_until.is_none_or(|end| Instant::now() > end) {
+                        break false;
+                    }
+                }
+                _ => break true,
+            }
+            thread::sleep(Duration::from_millis(200));
+        };
+        let _ = sender.0.send_event(UserEvent::Downloaded { url, path: Some(path), success });
+    });
+}
+
+pub fn show_in_folder(file: &Path) -> Result<(), Box<dyn Error>> {
+    unsafe {
+        let item = ILCreateFromPathW(&HSTRING::from(file));
+        if item.is_null() {
+            return Err("Windows does not find the file".into());
+        }
+        let shown = SHOpenFolderAndSelectItems(item, None, 0);
+        ILFree(Some(item));
+        Ok(shown?)
+    }
 }
 
 /// Deletes the cookies, other data and cache of all websites. Unlike what wry does, this keeps the list of
@@ -198,6 +251,12 @@ pub fn allow_others_to_focus() {
     let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
 }
 
+/// Sends events from other threads.
+struct Sender(EventLoopProxy<UserEvent>);
+// The channel itself can be used by several threads. Only some of the events cannot go to another one, and the
+// threads here neither make nor receive those.
+unsafe impl Send for Sender {}
+
 /// The thread that watches ends with Ferrium.
 pub struct FolderWatch;
 
@@ -207,11 +266,6 @@ pub fn watch_folder(
     proxy: &EventLoopProxy<UserEvent>,
     event: fn() -> UserEvent,
 ) -> Result<FolderWatch, Box<dyn Error>> {
-    struct Sender(EventLoopProxy<UserEvent>);
-    // The channel itself can be used by several threads. Only some of the events cannot go to another one, and
-    // this thread neither makes nor receives those.
-    unsafe impl Send for Sender {}
-
     let changes = unsafe {
         FindFirstChangeNotificationW(&HSTRING::from(folder), false, FILE_NOTIFY_CHANGE_FILE_NAME)
     }?;
@@ -614,6 +668,38 @@ pub fn attach_tab(
             &ZoomFactorChangedEventHandler::create(Box::new(move |_, _| {
                 let _ = events.send_event(UserEvent::Zoomed(id));
                 Ok(())
+            })),
+            &mut token,
+        )?;
+
+        let (events, running) = (proxy.clone(), hooks.downloads.clone());
+        webview.cast::<ICoreWebView2_4>()?.add_DownloadStarting(
+            &DownloadStartingEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let download = args.DownloadOperation()?;
+                let (mut url, mut path) = (PWSTR::null(), PWSTR::null());
+                download.Uri(&mut url)?;
+                args.ResultFilePath(&mut path)?;
+                let (url, path) = (take_pwstr(url), PathBuf::from(take_pwstr(path)));
+                let _ = events.send_event(UserEvent::DownloadStarted(url.clone(), path.clone()));
+                running.borrow_mut().push((url.clone(), path.clone()));
+                let (ended, running) = (events.clone(), running.clone());
+                download.add_StateChanged(
+                    &StateChangedEventHandler::create(Box::new(move |download, _| {
+                        let Some(download) = download else { return Ok(()) };
+                        let mut state = COREWEBVIEW2_DOWNLOAD_STATE::default();
+                        download.State(&mut state)?;
+                        if state != COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS {
+                            running.borrow_mut().retain(|(_, file)| *file != path);
+                            let success = state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED;
+                            let (url, path) = (url.clone(), Some(path.clone()));
+                            let _ = ended.send_event(UserEvent::Downloaded { url, path, success });
+                        }
+                        Ok(())
+                    })),
+                    &mut 0,
+                )
+                // WebView2 may still show its own window, which also warns about dangerous files.
             })),
             &mut token,
         )?;

@@ -67,6 +67,8 @@ pub fn curl() -> Command {
 
 /// The ad blocker of a tab.
 pub struct TabBlocker {
+    /// The addresses and files of the running downloads of the tab, which the ad blocker does not need.
+    pub downloads: Rc<RefCell<Vec<(String, PathBuf)>>>,
     /// Whether the next page is the first one of a popup.
     opening: Rc<Cell<bool>>,
     blocker: Rc<Blocker>,
@@ -176,6 +178,7 @@ pub fn attach(
         let next_page = Rc::new(RefCell::new(None));
         let starting = next_page.clone();
         let tab = TabBlocker {
+            downloads: Rc::default(),
             opening: Rc::default(),
             blocker: blocker.clone(),
             scripts: Rc::default(),

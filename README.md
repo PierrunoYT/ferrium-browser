@@ -213,7 +213,7 @@ cargo test
 | `src/settings.rs` | Settings, such as the search engine |
 | `src/version.rs` | Looking for a new version |
 | `src/zoom.rs` | Keeping the size of each site |
-| `src/downloads.rs` | The list of downloads on macOS and Linux |
+| `src/downloads.rs` | The list of downloads |
 | `src/handover.rs` | Handing addresses to a Ferrium that runs already |
 | `src/blocker.rs` | Ad blocking: settings and filter lists |
 | `src/directives.rs` | Conditions in filter lists |

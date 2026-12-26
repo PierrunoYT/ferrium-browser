@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Additional permission under GPLv3 section 7: see LICENSE-EXCEPTION.md.
 
-//! The downloads of this window, for macOS and Linux. WebView2 has its own list.
+//! The downloads of this window. WebView2 has its own list, but some versions leave it empty.
 
 use std::path::{Path, PathBuf};
 
