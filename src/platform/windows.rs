@@ -43,7 +43,7 @@ use windows::{
     Win32::UI::{
         Input::KeyboardAndMouse::*,
         Shell::{
-            DefSubclassProc, FOLDERID_Downloads, ILCreateFromPathW, ILFree, KF_FLAG_DEFAULT,
+            AssocIsDangerous, DefSubclassProc, FOLDERID_Downloads, ILCreateFromPathW, ILFree, KF_FLAG_DEFAULT,
             SHGetKnownFolderPath, SHOpenFolderAndSelectItems, SetWindowSubclass, ShellExecuteW,
         },
         WindowsAndMessaging::{
@@ -121,11 +121,11 @@ pub struct KeepRequest {
 }
 
 impl KeepRequest {
-    fn new(args: ICoreWebView2SaveFileSecurityCheckStartingEventArgs) -> windows::core::Result<Self> {
-        let mut path = PWSTR::null();
+    fn new(
+        args: ICoreWebView2SaveFileSecurityCheckStartingEventArgs,
+        path: PathBuf,
+    ) -> windows::core::Result<Self> {
         unsafe {
-            args.FilePath(&mut path)?;
-            let path = PathBuf::from(take_pwstr(path));
             args.SetCancelSave(true)?;
             let deferral = args.GetDeferral()?;
             waiting().push(path.clone());
@@ -148,6 +148,21 @@ impl Drop for KeepRequest {
         if let Err(error) = unsafe { self.deferral.Complete() } {
             eprintln!("ferrium: cannot answer whether to keep a download: {error}");
         }
+    }
+}
+
+/// Whether opening this type of file can run a program.
+fn is_dangerous(file: &Path) -> bool {
+    let Some(extension) = file.extension().map(|extension| extension.to_string_lossy().to_lowercase()) else {
+        return false;
+    };
+    match &*extension {
+        // Windows shows what is in them.
+        "7z" | "gz" | "rar" | "tar" => false,
+        // Missing in the list of Windows.
+        "application" | "appinstaller" | "appx" | "appxbundle" | "diagcab" | "dll" | "jar" | "msix"
+        | "msixbundle" | "py" | "pyw" | "rdp" | "search-ms" | "sys" | "xll" => true,
+        _ => unsafe { AssocIsDangerous(&HSTRING::from(format!(".{extension}"))) }.as_bool(),
     }
 }
 
@@ -728,10 +743,17 @@ pub fn attach_tab(
         let asks = webview.cast::<ICoreWebView2_26>().is_ok_and(|webview| {
             let events = proxy.clone();
             let handler = SaveFileSecurityCheckStartingEventHandler::create(Box::new(move |_, args| {
-                if let Some(args) = args {
-                    let _ = events.send_event(UserEvent::AskToKeep(KeepRequest::new(args)?));
+                let Some(args) = args else { return Ok(()) };
+                let mut path = PWSTR::null();
+                args.FilePath(&mut path)?;
+                let path = PathBuf::from(take_pwstr(path));
+                // WebView2 has a rule for each of these types, which may be to keep the file.
+                if is_dangerous(&path) {
+                    let _ = events.send_event(UserEvent::AskToKeep(KeepRequest::new(args, path)?));
+                    Ok(())
+                } else {
+                    args.SetSuppressDefaultPolicy(true)
                 }
-                Ok(())
             }));
             webview.add_SaveFileSecurityCheckStarting(&handler, &mut 0).is_ok()
         });
@@ -852,6 +874,16 @@ pub fn window_moved(webviews: [&WebView; 2]) -> wry::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asks_only_about_files_that_can_run() {
+        for name in ["a.exe", "a.EXE", "a.pdf.msi", "a.bat", "a.ps1", "a.js", "a.lnk", "a.iso", "a.jar", "a.msix"] {
+            assert!(is_dangerous(Path::new(name)), "{name}");
+        }
+        for name in ["a", "a.bin", "a.zip", "a.7z", "a.pdf", "a.png", "exe", "a.exe.txt"] {
+            assert!(!is_dangerous(Path::new(name)), "{name}");
+        }
+    }
 
     #[test]
     fn private_windows_share_no_profile_and_let_it_rest() {

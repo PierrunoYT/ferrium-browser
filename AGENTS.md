@@ -92,6 +92,8 @@ that websites cannot reach them. It is in front of the pages and becomes higher 
 - **On Linux, turn the sandbox on before the first page loads.** WebKitGTK leaves it off by default and
   aborts when it is changed later. Never fall back to running without it.
 - **On Linux, a closed page is reported by `destroy`, not `close`.** `wry` destroys the page first.
+- **On Windows, answer every `SaveFileSecurityCheckStarting`.** Ferrium hides the window of WebView2 where the user
+  could keep a program. Without an answer, the download never ends, and its file goes when Ferrium closes.
 - **On Windows, keep the check of each request fast.** Every request of a page waits for it, on the thread
   that also draws the window. WebKit gets the whole list of ads instead and checks by itself.
 - `SHELL_HEIGHT` in `main.rs` must equal the heights of `#strip` and `#bar` in `shell.html` together.

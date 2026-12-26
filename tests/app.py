@@ -1585,7 +1585,9 @@ def test_asks_before_it_keeps_a_program():
             app.click(right - (62 if kept else 16), top + TITLE_BAR + 170)
             if kept:
                 wait_for("the program was not saved", lambda: file.exists() and file.read_bytes() == b"data")
-                check("ZoneId=3" in Path(f"{file}:Zone.Identifier").read_text(), "Windows will not check the program")
+                # WebView2 marks the file a moment later.
+                mark = Path(f"{file}:Zone.Identifier")
+                wait_for("Windows will not check the program", lambda: mark.exists() and "ZoneId=3" in mark.read_text())
             else:
                 time.sleep(3)
                 check(not file.exists(), "the program was kept")
