@@ -22,6 +22,7 @@ Notable changes to Ferrium are listed here. The format follows
 - Bookmarks that you change in one window also change in the others, as soon as you go there.
 - Ferrium remembers where its window was if you maximize it right after moving it.
 - On Windows, a window that is partly off the left or top edge of the screen opens there again.
+- Leaving fullscreen with F11 right after a site went fullscreen also hides the note about it.
 
 ## [1.0.0] - 2026-12-26
 

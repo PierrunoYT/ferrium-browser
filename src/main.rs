@@ -1827,6 +1827,10 @@ impl App {
         if matches!(command, Command::Navigate(_) | Command::Reload) {
             self.tabs[self.active].failed = None;
         }
+        if command == Command::Ready && self.fullscreen_note.is_some() {
+            // The toolbar crashed while it showed the note.
+            self.note_fullscreen(Some(self.tabs[self.active].id))?;
+        }
         let count = self.tabs.len();
         let page = self.tabs[self.active].webview();
         match command {
@@ -1954,6 +1958,7 @@ impl App {
             Command::ToggleFullscreen => {
                 self.fullscreen = !self.is_fullscreen();
                 self.page_fullscreen = false;
+                self.note_fullscreen(None)?;
                 self.apply_fullscreen()?;
             }
             Command::ToggleBookmark => {
