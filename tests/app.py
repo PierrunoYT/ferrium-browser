@@ -1490,6 +1490,19 @@ def test_opens_a_maximized_window_again():
             app.key("super+Down")
             time.sleep(2)
     wait_for("the window is somewhere else", lambda: app.bounds() == [90, 70, 900, 620])
+    # Ferrium learns the new place and that the window is maximized before it saves either.
+    app.place(120, 90, 800, 600)
+    time.sleep(0.4)
+    user32.ShowWindow(wintypes.HWND(app.window()), 3)
+    wait_for("the last place was not saved", lambda: '[800.0,600.0],"maximized":true' in saved("window.json"))
+    user32.ShowWindow(wintypes.HWND(app.window()), 9)
+    # The corner is on no screen.
+    app.place(-60, 90, 800, 600)
+    wait_for("the place was not saved", lambda: '"maximized":false' in saved("window.json"))
+    app.stop()
+    app.start()
+    wait_title("home")
+    wait_for("the window left the edge", lambda: app.bounds() == [-60, 90, 800, 600])
     app.start_anew()
 
 

@@ -39,7 +39,7 @@ use std::{
 use blocker::Blocker;
 use bookmarks::{Bookmark, Bookmarks};
 use history::History;
-use placement::{Placement, PlacementFile};
+use placement::{Moves, Place, Placement, PlacementFile};
 use profile::Search;
 use serde::{Deserialize, Serialize};
 use session::{SavedTab, Session, SessionFile};
@@ -664,6 +664,7 @@ struct App {
     /// Only the window that keeps its tabs saves this.
     placement_file: PlacementFile,
     placement: Placement,
+    moves: Moves,
     /// When to save the placement, after the window has moved or changed its size.
     placement_due: Option<Instant>,
     /// When to show the titles that have changed.
@@ -730,12 +731,16 @@ impl App {
         if let Some(position) = position {
             window = window.with_position(position);
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
         let window = window.with_maximized(placement.maximized && session.is_some());
+        // Hides that the window moves once more.
+        #[cfg(windows)]
+        let window = window.with_visible(false);
         let window = platform::with_icon(window, event_loop)?.build(event_loop)?;
-        #[cfg(target_os = "macos")]
+        #[cfg(not(target_os = "linux"))]
         {
-            // `with_position` leaves out the title bar, so the window would move up at every start.
+            // On macOS, `with_position` leaves out the title bar, so the window would move up at every start. On
+            // Windows, it does nothing if the corner of the window is on no screen.
             if let Some(position) = position {
                 window.set_outer_position(position);
             }
@@ -743,6 +748,8 @@ impl App {
                 window.set_maximized(true);
             }
         }
+        #[cfg(windows)]
+        window.set_visible(true);
         let proxy = event_loop.create_proxy();
         let shell_focused = Rc::new(Cell::new(false));
 
@@ -791,6 +798,7 @@ impl App {
             session,
             placement_file,
             placement,
+            moves: Moves::default(),
             placement_due: None,
             titles_due: None,
             history: History::open(&folder),
@@ -896,22 +904,35 @@ impl App {
         }
     }
 
+    /// Whether the window is minimized or in fullscreen, and will go back to what it was before.
+    fn is_away(&self) -> bool {
+        let window = &self.factory.window;
+        window.is_minimized() || self.is_fullscreen() || window.fullscreen().is_some()
+    }
+
+    /// Where the window is, unless it only is there for now.
+    fn place(&self) -> Option<Place> {
+        let window = &self.factory.window;
+        if self.is_away() || window.is_maximized() {
+            return None;
+        }
+        let size = window.inner_size().to_logical(window.scale_factor());
+        let position = window.outer_position().ok().map(|place| (place.x, place.y));
+        Some(Place { position, size: (size.width, size.height) })
+    }
+
     /// Keeps the size and place of the window for the next start.
     fn save_placement(&mut self) {
         self.placement_due = None;
-        let window = &self.factory.window;
-        if self.session.is_none()
-            || window.is_minimized()
-            || self.is_fullscreen()
-            || window.fullscreen().is_some()
-        {
+        self.moves = Moves::default();
+        if self.session.is_none() {
             return;
         }
-        self.placement.maximized = window.is_maximized();
-        if !self.placement.maximized {
-            let size = window.inner_size().to_logical(window.scale_factor());
-            self.placement.size = (size.width, size.height);
-            self.placement.position = window.outer_position().ok().map(|place| (place.x, place.y));
+        if !self.is_away() {
+            self.placement.maximized = self.factory.window.is_maximized();
+        }
+        if let Some(place) = self.place() {
+            self.placement.set_place(place);
         }
         if let Err(error) = self.placement_file.save(self.placement) {
             eprintln!("ferrium: cannot save the size of the window: {error}");
@@ -2249,7 +2270,12 @@ impl App {
             self.reload_settings()?;
         }
         if matches!(event, WindowEvent::Resized(_) | WindowEvent::Moved(_)) {
-            self.placement_due = Some(Instant::now() + PLACEMENT_REST);
+            let now = Instant::now();
+            // The user may maximize the window before its place is saved.
+            if let Some(place) = self.moves.add(now, self.place()) {
+                self.placement.set_place(place);
+            }
+            self.placement_due = Some(now + PLACEMENT_REST);
         }
         match event {
             WindowEvent::Resized(_) => self.layout(),

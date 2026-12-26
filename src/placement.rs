@@ -7,6 +7,7 @@
 use std::{
     io,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
@@ -17,6 +18,31 @@ use crate::profile::{read_json, replace_file};
 pub const MIN_SIZE: LogicalSize<f64> = LogicalSize::new(480.0, 320.0);
 /// How much of the top of the window has to be on a screen, in logical pixels, so that the user can move it.
 const VISIBLE_WIDTH: f64 = 120.0;
+/// While something moves the window, such as an animation, there is less time than this between two events.
+const STEP: Duration = Duration::from_millis(150);
+
+/// Where a window is that is neither maximized nor minimized nor in fullscreen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    /// In physical pixels.
+    pub position: Option<(i32, i32)>,
+    /// In logical pixels, without the title bar.
+    pub size: (f64, f64),
+}
+
+/// Finds where the window was before it got maximized. Some systems report steps in between as normal places, or
+/// move the window before they tell that it is maximized.
+#[derive(Default)]
+pub struct Moves(Option<(Instant, Option<Place>)>);
+
+impl Moves {
+    /// Takes the place after each move, if it is a normal one. Returns the one before, if the window has rested
+    /// there.
+    pub fn add(&mut self, now: Instant, place: Option<Place>) -> Option<Place> {
+        let (time, before) = self.0.replace((now, place))?;
+        before.filter(|_| now.duration_since(time) >= STEP)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -36,6 +62,11 @@ impl Default for Placement {
 }
 
 impl Placement {
+    pub fn set_place(&mut self, Place { position, size }: Place) {
+        self.position = position;
+        self.size = size;
+    }
+
     pub fn size(&self) -> LogicalSize<f64> {
         LogicalSize::new(self.size.0.max(MIN_SIZE.width), self.size.1.max(MIN_SIZE.height))
     }
@@ -111,6 +142,23 @@ mod tests {
         // Twice as wide in the pixels of this screen, so that half of it shows.
         assert!(!found(-1280, 100, &[main]));
         assert!(found(-1280, 100, &[(main.0, main.1, 2.0)]));
+    }
+
+    #[test]
+    fn finds_the_place_before_an_animation() {
+        let start = Instant::now();
+        let place = |x| Some(Place { position: Some((x, 0)), size: (900.0, 700.0) });
+        let mut moves = Moves::default();
+        let mut add = |milliseconds, place| moves.add(start + Duration::from_millis(milliseconds), place);
+        // The user drags the window and lets go of it.
+        assert_eq!(add(0, place(1)), None);
+        assert_eq!(add(20, place(2)), None);
+        // It grows to fill the screen.
+        assert_eq!(add(400, place(3)), place(2));
+        assert_eq!(add(420, place(4)), None);
+        assert_eq!(add(440, None), None);
+        // It goes back later.
+        assert_eq!(add(5000, place(2)), None);
     }
 
     #[test]
