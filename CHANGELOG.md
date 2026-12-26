@@ -16,6 +16,8 @@ Notable changes to Ferrium are listed here. The format follows
 - On Windows, no empty tab stays when a link opens a new tab for a file.
 - On Windows, the ad blocker also uses rules that replace the first page of a new tab.
 - A note tells when a download starts.
+- On Windows, the list of downloads asks before it keeps a program or another type of file that can harm the
+  computer. Before, such a download could wait forever.
 - The Windows installer only runs the setup of WebView2 that it downloads if Microsoft has signed it.
 
 ## [1.0.0] - 2026-12-26

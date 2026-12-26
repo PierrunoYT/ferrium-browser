@@ -12,6 +12,7 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     rc::Rc,
+    sync::Mutex,
     thread,
     time::{Duration, Instant, SystemTime},
 };
@@ -27,8 +28,9 @@ use webview2_com::{
     ContainsFullScreenElementChangedEventHandler, DownloadStartingEventHandler, FocusChangedEventHandler,
     HistoryChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler,
     Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler, NavigationStartingEventHandler,
-    NewWindowRequestedEventHandler, ProcessFailedEventHandler, SourceChangedEventHandler,
-    StateChangedEventHandler, WindowCloseRequestedEventHandler, ZoomFactorChangedEventHandler, take_pwstr,
+    NewWindowRequestedEventHandler, ProcessFailedEventHandler, SaveFileSecurityCheckStartingEventHandler,
+    SourceChangedEventHandler, StateChangedEventHandler, WindowCloseRequestedEventHandler,
+    ZoomFactorChangedEventHandler, take_pwstr,
 };
 use windows::{
     Win32::Foundation::{
@@ -105,6 +107,52 @@ impl PopupRequest {
             unsafe { request.args.SetNewWindow(&target) }
         })?)
     }
+}
+
+/// The files of the downloads that wait for the user.
+static WAITING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// The question whether to keep a download that could harm the computer, such as a program. The file has another
+/// name until the user has answered. Without an answer, WebView2 deletes it.
+pub struct KeepRequest {
+    args: ICoreWebView2SaveFileSecurityCheckStartingEventArgs,
+    deferral: ICoreWebView2Deferral,
+    pub path: PathBuf,
+}
+
+impl KeepRequest {
+    fn new(args: ICoreWebView2SaveFileSecurityCheckStartingEventArgs) -> windows::core::Result<Self> {
+        let mut path = PWSTR::null();
+        unsafe {
+            args.FilePath(&mut path)?;
+            let path = PathBuf::from(take_pwstr(path));
+            args.SetCancelSave(true)?;
+            let deferral = args.GetDeferral()?;
+            waiting().push(path.clone());
+            Ok(Self { args, deferral, path })
+        }
+    }
+
+    /// Windows still checks the program when the user starts it, as the file is marked as one from the internet.
+    pub fn keep(self) -> windows::core::Result<()> {
+        unsafe {
+            self.args.SetSuppressDefaultPolicy(true)?;
+            self.args.SetCancelSave(false)
+        }
+    }
+}
+
+impl Drop for KeepRequest {
+    fn drop(&mut self) {
+        waiting().retain(|path| *path != self.path);
+        if let Err(error) = unsafe { self.deferral.Complete() } {
+            eprintln!("ferrium: cannot answer whether to keep a download: {error}");
+        }
+    }
+}
+
+fn waiting() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
+    WAITING.lock().unwrap_or_else(|error| error.into_inner())
 }
 
 /// Loads the first page of a tab.
@@ -194,6 +242,9 @@ fn watch_download(url: String, path: PathBuf, proxy: &EventLoopProxy<UserEvent>)
         // WebView2 makes the file a little later than it reports the download.
         let mut end = Instant::now() + Duration::from_secs(5);
         let success = loop {
+            if waiting().contains(&path) {
+                end = Instant::now() + Duration::from_secs(5);
+            }
             match File::options().write(true).open(&path) {
                 Ok(_) => break true,
                 Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION.0 as i32) => {
@@ -673,6 +724,17 @@ pub fn attach_tab(
             &mut token,
         )?;
 
+        // Older versions of the runtime can only ask in their own window.
+        let asks = webview.cast::<ICoreWebView2_26>().is_ok_and(|webview| {
+            let events = proxy.clone();
+            let handler = SaveFileSecurityCheckStartingEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args {
+                    let _ = events.send_event(UserEvent::AskToKeep(KeepRequest::new(args)?));
+                }
+                Ok(())
+            }));
+            webview.add_SaveFileSecurityCheckStarting(&handler, &mut 0).is_ok()
+        });
         let (events, running, opening) = (proxy.clone(), hooks.downloads.clone(), hooks.opening.clone());
         webview.cast::<ICoreWebView2_4>()?.add_DownloadStarting(
             &DownloadStartingEventHandler::create(Box::new(move |_, args| {
@@ -683,7 +745,7 @@ pub fn attach_tab(
                 args.ResultFilePath(&mut path)?;
                 let (url, path) = (take_pwstr(url), PathBuf::from(take_pwstr(path)));
                 // The window of WebView2 would cover the page, and stays empty in some versions.
-                args.SetHandled(true)?;
+                args.SetHandled(asks)?;
                 let _ = events.send_event(UserEvent::DownloadStarted(url.clone(), path.clone()));
                 running.borrow_mut().push((url.clone(), path.clone()));
                 if opening.get() {

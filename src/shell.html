@@ -146,6 +146,7 @@
     flex: 1; place-items: normal; min-width: 0; height: auto; padding: 8px 12px; text-align: left;
   }
   #items .open:hover { background: none; }
+  #items .open:disabled { opacity: 1; }
   #items .open span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #items .open span + span { color: var(--muted); font-size: 12px; }
   #items input {
@@ -503,7 +504,7 @@
   const askToForget = askTwice("forget", "Delete cookies and site data", "Click again to delete all", "clearSiteData");
 
   const dates = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
-  function createItem({ title, url, time, note }) {
+  function createItem({ title, url, time, note, waiting }) {
     const item = document.createElement("li");
     const open = document.createElement("button");
     open.className = "open";
@@ -514,7 +515,10 @@
       line.textContent = text;
       open.append(line);
     }
-    if (shownPanel === "downloads") {
+    if (waiting) {
+      // There is no file to show yet.
+      open.disabled = true;
+    } else if (shownPanel === "downloads") {
       open.title = `Show in folder: ${url}`;
       open.onclick = () => send("showDownload", url);
     } else {
@@ -523,7 +527,7 @@
       open.onauxclick = event => { if (event.button === 1) send("openInNewTab", url); };
     }
     const remove = document.createElement("button");
-    remove.title = remove.ariaLabel = "Remove";
+    remove.title = remove.ariaLabel = waiting ? "Delete" : "Remove";
     remove.innerHTML = '<svg viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></svg>';
     remove.onclick = () => {
       send("removeItem", url);
@@ -538,6 +542,13 @@
       rename.innerHTML = '<svg viewBox="0 0 16 16"><path d="M3 13l.7-3L11 2.700l2.300 2.300L6 12.300z"/></svg>';
       rename.onclick = () => renameItem(open, title, url);
       item.append(rename);
+    }
+    if (waiting) {
+      const keep = document.createElement("button");
+      keep.className = "text";
+      keep.textContent = "Keep";
+      keep.onclick = () => send("keepDownload", url);
+      item.append(keep);
     }
     item.append(remove);
     return item;

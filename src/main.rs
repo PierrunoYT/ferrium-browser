@@ -167,6 +167,9 @@ enum Command {
     RestoreTabs(bool),
     /// Has the system open links with Ferrium.
     BecomeDefaultBrowser,
+    /// Keeps a download that could harm the computer.
+    #[cfg(windows)]
+    KeepDownload(std::path::PathBuf),
     /// Shows a downloaded file in its folder.
     ShowDownload(std::path::PathBuf),
     /// Opens the page with the latest version.
@@ -280,6 +283,8 @@ struct PanelItem<'a> {
     /// The last visit, in seconds since 1970.
     time: Option<u64>,
     note: Option<&'static str>,
+    /// Whether the user has yet to decide about this download.
+    waiting: bool,
 }
 
 enum UserEvent {
@@ -328,6 +333,9 @@ enum UserEvent {
     Downloaded { url: String, path: Option<std::path::PathBuf>, success: bool },
     /// A download goes to this file.
     DownloadStarted(String, std::path::PathBuf),
+    /// A download could harm the computer, so the user has to decide.
+    #[cfg(windows)]
+    AskToKeep(platform::KeepRequest),
     /// Another Ferrium may have handed addresses over.
     #[cfg(not(target_os = "macos"))]
     HandedOver,
@@ -641,6 +649,9 @@ fn with_downloads<'a>(
 }
 
 struct App {
+    /// Goes before the pages that ask.
+    #[cfg(windows)]
+    keep_requests: Vec<platform::KeepRequest>,
     tabs: Vec<Tab>,
     /// The last one was closed last.
     closed_tabs: Vec<ClosedTab>,
@@ -772,6 +783,8 @@ impl App {
         }
 
         let mut app = Self {
+            #[cfg(windows)]
+            keep_requests: Vec::new(),
             tabs: Vec::new(),
             closed_tabs: Vec::new(),
             private,
@@ -1229,14 +1242,14 @@ impl App {
     fn fill_panel(&self, query: &str) -> wry::Result<()> {
         let search = Search::new(query);
         let allowed_sites;
-        let downloads: Vec<(String, String, Option<&str>)>;
+        let downloads: Vec<(String, String, Option<&str>, bool)>;
         let items: Vec<PanelItem> = match self.panel {
             Some(Panel::Bookmarks) => self
                 .bookmarks
                 .list()
                 .iter()
                 .filter(|bookmark| search.matches(&bookmark.title, &bookmark.url))
-                .map(|Bookmark { title, url }| PanelItem { title, url, time: None, note: None })
+                .map(|Bookmark { title, url }| PanelItem { title, url, time: None, note: None, waiting: false })
                 .collect(),
             Some(Panel::History) => self
                 .history
@@ -1244,7 +1257,7 @@ impl App {
                 .take(MAX_SHOWN_PAGES)
                 .map(|page| {
                     let time = Some(page.time);
-                    PanelItem { title: &page.title, url: &page.url, time, note: None }
+                    PanelItem { title: &page.title, url: &page.url, time, note: None, waiting: false }
                 })
                 .collect(),
             Some(Panel::Downloads) => {
@@ -1252,24 +1265,33 @@ impl App {
                     .downloads
                     .list()
                     .map(|download| {
+                        #[cfg(windows)]
+                        let waiting = self.keep_requests.iter().any(|request| request.path == download.path);
+                        #[cfg(not(windows))]
+                        let waiting = false;
                         let note = match download.state {
+                            _ if waiting => Some("This type of file can harm your computer. Keep it?"),
                             downloads::State::Running => Some("Downloading"),
                             downloads::State::Done => None,
                             downloads::State::Failed => Some("Failed"),
                             downloads::State::Unclear => Some("May have failed"),
                         };
-                        (download.name(), download.path.to_string_lossy().into_owned(), note)
+                        (download.name(), download.path.to_string_lossy().into_owned(), note, waiting)
                     })
                     .collect();
-                let items = downloads.iter().filter(|(name, path, _)| search.matches(name, path));
+                let items = downloads.iter().filter(|(name, path, ..)| search.matches(name, path));
                 items
-                    .map(|(title, url, note)| PanelItem { title, url, time: None, note: *note })
+                    .map(|(title, url, note, waiting)| {
+                        PanelItem { title, url, time: None, note: *note, waiting: *waiting }
+                    })
                     .collect()
             }
             Some(Panel::AdBlocking) => {
                 allowed_sites = self.factory.blocker.allowed_sites();
                 let sites = allowed_sites.iter().filter(|site| search.matches(site, ""));
-                sites.map(|site| PanelItem { title: site, url: site, time: None, note: None }).collect()
+                sites
+                    .map(|site| PanelItem { title: site, url: site, time: None, note: None, waiting: false })
+                    .collect()
             }
             Some(Panel::Settings) | None => return Ok(()),
         };
@@ -1707,6 +1729,7 @@ impl App {
                 let name = self.downloads.finish(&url, path.as_deref(), success);
                 #[cfg(windows)]
                 {
+                    self.keep_requests.retain(|request| Some(&request.path) != path.as_ref());
                     self.closed_pages.retain(|page| {
                         let mut running = page.hooks.downloads.borrow_mut();
                         running.retain(|(_, file)| Some(file) != path.as_ref());
@@ -1723,6 +1746,20 @@ impl App {
                     Some(name) => format!("Downloaded {name}"),
                     None => "Downloaded file".to_owned(),
                 })?;
+            }
+            #[cfg(windows)]
+            UserEvent::AskToKeep(request) => {
+                if !self.downloads.list().any(|download| download.path == request.path) {
+                    // The user has just chosen to save this file.
+                    request.keep()?;
+                    return Ok(true);
+                }
+                self.keep_requests.push(request);
+                if self.panel == Some(Panel::Downloads) {
+                    self.refresh_downloads()?;
+                } else if !self.is_fullscreen() {
+                    self.show_panel(Panel::Downloads)?;
+                }
             }
             #[cfg(not(target_os = "macos"))]
             UserEvent::HandedOver => {
@@ -1910,12 +1947,24 @@ impl App {
                 Some(Panel::Bookmarks) => self.change_bookmarks(|bookmarks| bookmarks.remove(&url))?,
                 Some(Panel::History) => self.change_history(|history| history.remove(&url))?,
                 Some(Panel::AdBlocking) => self.change_blocking(self.factory.blocker.remove_site(&url))?,
-                Some(Panel::Downloads) => self.downloads.remove(url.as_ref()),
+                Some(Panel::Downloads) => {
+                    self.downloads.remove(url.as_ref());
+                    // Without an answer, the file goes.
+                    #[cfg(windows)]
+                    self.keep_requests.retain(|request| request.path != std::path::Path::new(&url));
+                }
                 Some(Panel::Settings) | None => {}
             },
             Command::RenameBookmark { url, title } => {
                 self.change_bookmarks(|bookmarks| bookmarks.rename(&url, &title))?;
                 self.call_shell("refreshPanel", &())?;
+            }
+            #[cfg(windows)]
+            Command::KeepDownload(path) => {
+                if let Some(index) = self.keep_requests.iter().position(|request| request.path == path) {
+                    self.keep_requests.remove(index).keep()?;
+                    self.refresh_downloads()?;
+                }
             }
             Command::ShowDownload(path) => {
                 if !path.exists() {

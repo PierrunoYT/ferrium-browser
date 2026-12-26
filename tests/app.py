@@ -1553,6 +1553,34 @@ def test_downloads_files_from_a_new_tab():
         file.unlink(missing_ok=True)
 
 
+def test_asks_before_it_keeps_a_program():
+    if not WINDOWS:
+        # Windows is the only one that runs a file because of its name.
+        return
+    for kept, target in ((True, "_self"), (True, "_blank"), (False, "_self")):
+        file = app.downloads / f"{app.home.name}{target}{kept}.exe"
+        app.go(url("a", "program", link=url("a", "file", name=file.name), target=target))
+        wait_title("program")
+        app.click_page()
+        time.sleep(7)
+        app.screenshot("program")
+        try:
+            check(not file.exists(), "the program was kept without asking")
+            # The list is open. The buttons are at the end of its first line.
+            left, top, width, _ = app.bounds()
+            right = left + width - max(24, (width - 800) // 2)
+            app.click(right - (62 if kept else 16), top + TITLE_BAR + 170)
+            if kept:
+                wait_for("the program was not saved", lambda: file.exists() and file.read_bytes() == b"data")
+                check("ZoneId=3" in Path(f"{file}:Zone.Identifier").read_text(), "Windows will not check the program")
+            else:
+                time.sleep(3)
+                check(not file.exists(), "the program was kept")
+            app.press("downloads")
+        finally:
+            file.unlink(missing_ok=True)
+
+
 def test_opens_a_private_window():
     app.start_anew()
     app.press("private window")

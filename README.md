@@ -49,7 +49,8 @@ Ferrium is one of the open-source desktop apps from [Pierruno](https://pierruno.
   and those of websites are on the start page too.
 - **Moving in.** Import the bookmarks of your last browser, or export yours, and make Ferrium the default browser
   in the settings. Links in other programs then open as tabs.
-- **Downloads.** A list shows the downloads of the window and opens their folder.
+- **Downloads.** A list shows the downloads of the window and opens their folder. On Windows, it asks before it
+  keeps programs.
 - **History.** Ferrium keeps the pages you visit, on your computer only, and suggests them while you type an
   address. You can search the history, remove single pages or clear it, which also forgets the sizes of sites.
 - **Cookies.** The settings have a button that deletes the cookies and everything else that websites keep.
