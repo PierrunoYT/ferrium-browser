@@ -104,6 +104,25 @@ begin
   Result := HasWebView2(HKLM32) or HasWebView2(HKCU);
 end;
 
+// Whether Microsoft has signed this file, and nobody has changed it since.
+function IsFromMicrosoft(const FileName: String): Boolean;
+var
+  ExitCode: Integer;
+  Name, Command: String;
+begin
+  Name := FileName;
+  StringChangeEx(Name, '''', '''''', True);
+  // Started by PowerShell 7, Windows PowerShell would otherwise look for its modules in the wrong place.
+  Command := '$env:PSModulePath = "$PSHOME\Modules"; '
+    + '$signature = Get-AuthenticodeSignature -LiteralPath ''' + Name + '''; '
+    + 'if ($signature.Status -ne ''Valid'' -or '
+    + '$signature.SignerCertificate.Subject -notmatch ''(^|, )O=Microsoft Corporation(,|$)'') { exit 1 }';
+  StringChangeEx(Command, '"', '\"', True);
+  Result := Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "' + Command + '"', '', SW_HIDE,
+    ewWaitUntilTerminated, ExitCode) and (ExitCode = 0);
+end;
+
 // A non-empty result stops the installation and is shown to the user.
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
@@ -122,8 +141,11 @@ begin
   WizardForm.PreparingLabel.Visible := True;
   try
     DownloadTemporaryFile(WebView2Url, WebView2Setup, '', nil);
-    Exec(ExpandConstant('{tmp}\' + WebView2Setup), '/silent /install', '', SW_SHOW,
-      ewWaitUntilTerminated, ExitCode);
+    if IsFromMicrosoft(ExpandConstant('{tmp}\' + WebView2Setup)) then
+      Exec(ExpandConstant('{tmp}\' + WebView2Setup), '/silent /install', '', SW_SHOW,
+        ewWaitUntilTerminated, ExitCode)
+    else
+      Log('The WebView2 setup does not have the signature of Microsoft.');
   except
     Log(GetExceptionMessage);
   end;

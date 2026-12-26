@@ -14,6 +14,7 @@ Notable changes to Ferrium are listed here. The format follows
 - On Windows, the list of downloads shows your downloads, also those of tabs that have closed since. The one of
   WebView2, which Ferrium showed before, can stay empty.
 - A note tells when a download starts.
+- The Windows installer only runs the setup of WebView2 that it downloads if Microsoft has signed it.
 
 ## [1.0.0] - 2026-12-26
 
