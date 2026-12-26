@@ -6,6 +6,8 @@ Notable changes to Ferrium are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-26
+
 ### Added
 
 - A bar with your bookmarks below the address bar. Turn it on in the settings, or with Ctrl+Shift+B, or ⇧⌘B on macOS.
@@ -254,6 +256,7 @@ First version, for Windows, macOS and Linux.
 - For Debian, Ubuntu and systems based on them, a `.deb` package.
 - A logo and app icon.
 
+[1.1.0]: https://github.com/PierrunoYT/ferrium-browser/releases/tag/v1.1.0
 [1.0.1]: https://github.com/PierrunoYT/ferrium-browser/releases/tag/v1.0.1
 [1.0.0]: https://github.com/PierrunoYT/ferrium-browser/releases/tag/v1.0.0
 [0.5.1]: https://github.com/PierrunoYT/ferrium-browser/releases/tag/v0.5.1
