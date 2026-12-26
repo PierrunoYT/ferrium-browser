@@ -21,13 +21,14 @@ use serde_json::{Value, json};
 use tao::event_loop::EventLoopProxy;
 use webview2_com::{
     AddScriptToExecuteOnDocumentCreatedCompletedHandler, CallDevToolsProtocolMethodCompletedHandler,
-    ContentLoadingEventHandler, DOMContentLoadedEventHandler, Microsoft::Web::WebView2::Win32::*,
+    ContentLoadingEventHandler, DOMContentLoadedEventHandler, DevToolsProtocolEventReceivedEventHandler,
+    Microsoft::Web::WebView2::Win32::*,
     NavigationCompletedEventHandler, NavigationStartingEventHandler, WebResourceRequestedEventHandler,
     take_pwstr,
 };
 use windows::{
     Win32::{System::Threading::CREATE_NO_WINDOW, UI::Shell::SHCreateMemStream},
-    core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w},
+    core::{HSTRING, Interface, PCWSTR, PWSTR, w},
 };
 use wry::{WebView, WebViewExtWindows};
 
@@ -90,9 +91,36 @@ pub fn blocked_requests(hooks: &TabBlocker) -> Option<u32> {
 }
 
 impl TabBlocker {
-    /// Expects the first page of a popup, which WebView2 loads without asking about the request.
-    pub fn expect_popup(&self) {
-        self.opening.set(true);
+    /// Like `prepare`, for the first page of a popup. WebView2 loads that without asking about the request, but
+    /// its DevTools do ask.
+    pub fn prepare_popup(
+        &self,
+        webview: &ICoreWebView2,
+        url: &str,
+        load: impl FnOnce() -> windows::core::Result<()> + 'static,
+    ) -> windows::core::Result<()> {
+        let target = webview.clone();
+        let (blocker, counter, opening) = (self.blocker.clone(), self.counter.clone(), self.opening.clone());
+        self.prepare(webview, url, move || {
+            unsafe {
+                target.GetDevToolsProtocolEventReceiver(w!("Fetch.requestPaused"))?
+                    .add_DevToolsProtocolEventReceived(
+                        &DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |webview, args| {
+                            let (Some(webview), Some(args)) = (webview, args) else { return Ok(()) };
+                            let mut event = PWSTR::null();
+                            args.ParameterObjectAsJson(&mut event)?;
+                            answer_popup(&webview, &blocker, &counter, &take_pwstr(event))
+                        })),
+                        &mut 0,
+                    )?;
+            }
+            opening.set(true);
+            let parameters = json!({ "patterns": [{ "resourceType": "Document" }] });
+            // Without this, the popup must still open.
+            let completed = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |_, _| load()));
+            let parameters = HSTRING::from(parameters.to_string());
+            unsafe { target.CallDevToolsProtocolMethod(w!("Fetch.enable"), &parameters, &completed) }
+        })
     }
 
     /// Calls `load` when the scripts for the page at this address are in place. Without this, the first page
@@ -135,12 +163,6 @@ pub fn reload_without_cache(tab: &WebView, hooks: &TabBlocker, page: &str) -> wr
     })?)
 }
 
-/// Whether a notice stands in place of the page at this address.
-pub fn blocks_page(blocker: &Blocker, url: &str) -> bool {
-    let page = without_fragment(url.to_owned());
-    matches!(judge(blocker, &page, &page, "document", "GET"), Verdict::Block)
-}
-
 /// Calls `blocked` when the number of blocked requests has changed since the toolbar last asked for it.
 pub fn attach(
     webview: &ICoreWebView2,
@@ -159,32 +181,13 @@ pub fn attach(
             scripts: Rc::default(),
             counter: Rc::default(),
         };
-        let (scripts, scripting, opening) = (tab.scripts.clone(), blocker.clone(), tab.opening.clone());
+        let (scripts, scripting) = (tab.scripts.clone(), blocker.clone());
         webview.add_NavigationStarting(
             &NavigationStartingEventHandler::create(Box::new(move |webview, args| {
                 let (Some(webview), Some(args)) = (webview, args) else { return Ok(()) };
                 let mut url = PWSTR::null();
                 args.Uri(&mut url)?;
-                let address = take_pwstr(url);
-                if opening.get() {
-                    // Only forms send content.
-                    let mut sends = BOOL::default();
-                    args.RequestHeaders()?.Contains(w!("Content-Type"), &mut sends)?;
-                    let method = if sends.as_bool() { "POST" } else { "GET" };
-                    let page = without_fragment(address.clone());
-                    let wrong = match judge(&scripting, &page, &page, "document", method) {
-                        Verdict::Block => true,
-                        Verdict::Redirect(_) => method == "GET",
-                        Verdict::Allow | Verdict::Replace { .. } => false,
-                    };
-                    if wrong {
-                        // WebView2 asks about pages that Ferrium opens, which then blocks or cleans this one.
-                        opening.set(false);
-                        args.SetCancel(true)?;
-                        return webview.Navigate(&HSTRING::from(address));
-                    }
-                }
-                let url = without_fragment(address);
+                let url = without_fragment(take_pwstr(url));
                 let mut navigation = 0;
                 args.NavigationId(&mut navigation)?;
                 *starting.borrow_mut() = Some((navigation, url.clone()));
@@ -201,7 +204,9 @@ pub fn attach(
             &ContentLoadingEventHandler::create(Box::new(move |webview, _| {
                 let Some(webview) = webview else { return Ok(()) };
                 *loaded.borrow_mut() = None;
-                opened.set(false);
+                if opened.take() {
+                    call_devtools(&webview, w!("Fetch.disable"), json!({}), |_| Ok(()))?;
+                }
                 counter.count.set(counter.notice.take().into());
                 let url = source(&webview)?;
                 let own = Some(engine::policy_key(&url, &url));
@@ -492,6 +497,42 @@ fn judge(blocker: &Blocker, page: &str, url: &str, kind: &str, method: &str) -> 
 fn read_data(address: &str) -> Option<Verdict> {
     let (kind, content) = address.strip_prefix("data:")?.split_once(";base64,")?;
     Some(Verdict::Replace { kind: kind.to_owned(), content: BASE64_STANDARD.decode(content).ok()? })
+}
+
+/// Answers the request for the first page of a popup, which waits until then.
+fn answer_popup(
+    webview: &ICoreWebView2,
+    blocker: &Blocker,
+    counter: &Counter,
+    event: &str,
+) -> windows::core::Result<()> {
+    let event: Value = serde_json::from_str(event).unwrap_or_default();
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    let (id, method) = (&event["requestId"], text(&event["request"]["method"]));
+    let url = text(&event["request"]["url"]);
+    let (action, parameters) = match judge(blocker, &url, &url, "document", &method) {
+        Verdict::Block => {
+            counter.notice.set(true);
+            let headers = json!([
+                { "name": "Content-Type", "value": "text/html; charset=utf-8" },
+                { "name": "Cache-Control", "value": "no-store" },
+            ]);
+            let body = BASE64_STANDARD.encode(engine::BLOCKED_PAGE);
+            let answer = json!({ "requestId": id, "responseCode": 403, "responseHeaders": headers, "body": body });
+            (w!("Fetch.fulfillRequest"), answer)
+        }
+        // Others may carry data, which the server expects at the original address.
+        Verdict::Redirect(clean) if method == "GET" => {
+            let headers = json!([
+                { "name": "Location", "value": clean },
+                { "name": "Cache-Control", "value": "no-store" },
+            ]);
+            let answer = json!({ "requestId": id, "responseCode": 307, "responseHeaders": headers });
+            (w!("Fetch.fulfillRequest"), answer)
+        }
+        _ => (w!("Fetch.continueRequest"), json!({ "requestId": id })),
+    };
+    call_devtools(webview, action, parameters, |_| Ok(()))
 }
 
 /// Hides elements by their class or id for as long as the page is open.

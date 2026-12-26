@@ -878,14 +878,24 @@ def test_cleans_the_address_of_a_new_tab():
     wait_title("opener")
     app.click_page()
     wait_title("offer")
-    if WINDOWS:
-        # WebView2 sends the first request of such a link before Ferrium can change it. A popup of a script, which
-        # another test opens, is clean from the start.
-        wait_for("the tab did not go to the clean address", lambda: seen("shop", "/offer")[-1][2] == "/offer")
-        wait_for("the address was not cleaned", lambda: f'"{url("shop", "offer")}"' in saved("session.json"))
-        check(url("shop", "offer", utm=1) not in saved("history.jsonl"), "the history has the first address")
-    else:
-        check_no("shop", "utm")
+    check_no("shop", "utm")
+    app.press("close tab")
+    wait_title("opener")
+
+
+def test_cleans_the_address_of_a_background_tab():
+    if not WINDOWS:
+        # Only WebView2 opens these like popups.
+        return
+    app.go(url("a", "opener", link=url("shop", "behind", utm=1)))
+    wait_title("opener")
+    send_key(KEYS["ctrl"])
+    try:
+        app.click_page()
+    finally:
+        send_key(KEYS["ctrl"], RELEASED)
+    wait_title("behind")
+    check_no("shop", "utm")
     app.press("close tab")
     wait_title("opener")
 

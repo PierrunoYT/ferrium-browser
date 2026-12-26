@@ -62,7 +62,7 @@ use super::{
     requests,
     shortcuts::{Key, Modifiers, shortcut},
 };
-use crate::{Command, MenuEntry, TabId, UserEvent, blocker::Blocker};
+use crate::{MenuEntry, TabId, UserEvent, blocker::Blocker};
 
 pub const START_HINT: &str =
     "It needs the Microsoft Edge WebView2 Runtime, which is included in Windows 11.";
@@ -99,8 +99,7 @@ impl PopupRequest {
         unsafe { self.args.Uri(&mut url) }?;
         let webview = tab.webview();
         let target = webview.clone();
-        hooks.expect_popup();
-        Ok(hooks.prepare(&webview, &take_pwstr(url), move || {
+        Ok(hooks.prepare_popup(&webview, &take_pwstr(url), move || {
             let request = self;
             unsafe { request.args.SetNewWindow(&target) }
         })?)
@@ -659,14 +658,7 @@ pub fn attach_tab(
                 webview.Source(&mut page)?;
                 args.Uri(&mut url)?;
                 let url = take_pwstr(url);
-                if !user_initiated.as_bool() || blocker.blocks_popup(&take_pwstr(page), &url) {
-                    return Ok(());
-                }
-                if requests::blocks_page(&blocker, &url) {
-                    // WebView2 would ask the site for the page before Ferrium could stop that. The notice needs
-                    // no opener, so it can have a tab that Ferrium loads.
-                    let _ = events.send_event(UserEvent::Command(Command::OpenInNewTab(url)));
-                } else {
+                if user_initiated.as_bool() && !blocker.blocks_popup(&take_pwstr(page), &url) {
                     let deferral = args.GetDeferral()?;
                     let request = PopupRequest { args, deferral };
                     let _ = events.send_event(UserEvent::NewWindow(request));

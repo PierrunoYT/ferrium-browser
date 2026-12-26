@@ -4,6 +4,14 @@ Notable changes to Ferrium are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- On Windows, Ctrl+clicking a link opens its page again if the ad blocker cleans the address. The tab stayed empty.
+- On Windows, a site no longer sees the parts of an address that only serve tracking when a link opens a new tab.
+  It learns which page the visit comes from, as in other browsers.
+
 ## [1.0.0] - 2026-12-26
 
 The first stable version.

@@ -78,6 +78,9 @@ that websites cannot reach them. It is in front of the pages and becomes higher 
 - **The scripts of the ad blocker must be in place before a page loads.** WebView2 adds them asynchronously,
   which is too late for the first page of a tab, so `TabBlocker::prepare` waits for them. Do not hold back
   page requests with a deferral of `WebResourceRequested` instead: the tab then hangs.
+- **On Windows, only DevTools can stop the first request of a popup.** `WebResourceRequested` misses it if the popup
+  has no opener, as after Ctrl+click, and `NavigationStarting` comes too late. `TabBlocker::prepare_popup` therefore
+  uses `Fetch`. It must answer every request that pauses, or the tab hangs.
 - **WebKit accepts at most 150,000 rules at once**, fewer than the lists have. `convert` splits them, and
   repeats the exceptions, which only work within a part. The names in its store contain the version of the
   rules, as all running Ferriums share it. Do not compile new ones before the last have finished:
