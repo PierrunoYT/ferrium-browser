@@ -8,6 +8,8 @@ use url::{Host, Position, Url};
 
 use crate::settings::SearchEngine;
 
+const VIEW_SOURCE: &str = "view-source:";
+
 /// Turns address bar input into a URL to load: an address if it looks like one, otherwise a search.
 /// Returns `None` for blank input.
 pub fn resolve(input: &str, engine: SearchEngine) -> Option<String> {
@@ -49,6 +51,13 @@ pub fn is_address(input: &str) -> bool {
 
 /// Leaves out the user name and password, which do not belong in a file.
 pub fn without_password(url: &str) -> Cow<'_, str> {
+    // The parser does not look into the address of the page.
+    if let Some(page) = url.strip_prefix(VIEW_SOURCE) {
+        return match without_password(page) {
+            Cow::Borrowed(_) => url.into(),
+            Cow::Owned(page) => format!("{VIEW_SOURCE}{page}").into(),
+        };
+    }
     match Url::parse(url) {
         Ok(mut parsed) if !parsed.username().is_empty() || parsed.password().is_some() => {
             // Only fails for addresses that cannot have a password.
@@ -136,7 +145,7 @@ fn search(input: &str, engine: SearchEngine) -> Url {
 
 #[cfg(test)]
 mod tests {
-    use super::{SearchEngine, escape_strictly, is_insecure, resolve, same_origin};
+    use super::{SearchEngine, escape_strictly, is_insecure, resolve, same_origin, without_password};
 
     #[track_caller]
     fn check(input: &str, expected: &str) {
@@ -221,6 +230,20 @@ mod tests {
         }
         for url in ["https://a.test/", "http://localhost:3000/", "http://127.0.0.1/", "http://[::1]/", "about:blank", ""] {
             assert!(!is_insecure(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn leaves_out_passwords() {
+        for (url, expected) in [
+            ("https://user:secret@a.test/b?c#d", "https://a.test/b?c#d"),
+            ("https://user@a.test/", "https://a.test/"),
+            ("view-source:https://user:secret@a.test/b", "view-source:https://a.test/b"),
+            ("view-source:https://a.test/@b", "view-source:https://a.test/@b"),
+            ("https://a.test/@b", "https://a.test/@b"),
+            ("about:blank", "about:blank"),
+        ] {
+            assert_eq!(without_password(url), expected);
         }
     }
 
