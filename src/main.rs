@@ -145,7 +145,10 @@ enum Command {
         url: String,
         title: String,
     },
-    ClearHistory,
+    /// Forgets the visits of the last hours, or everything.
+    ClearHistory {
+        hours: Option<u32>,
+    },
     /// Deletes the cookies and everything else that websites keep.
     ClearSiteData,
     /// Blocks ads on the site of the active page, or allows them.
@@ -2075,7 +2078,11 @@ impl App {
                 self.change_settings(|settings| settings.restore_tabs = restore)?;
             }
             Command::ShowNewVersion => self.open_tab(Some(version::DOWNLOAD_PAGE))?,
-            Command::ClearHistory => {
+            Command::ClearHistory { hours: Some(hours) } => {
+                self.change_history(|history| history.clear_last(hours))?;
+                self.call_shell("refreshPanel", &())?;
+            }
+            Command::ClearHistory { hours: None } => {
                 self.change_history(History::clear)?;
                 if let Err(error) = self.zoom_levels.clear() {
                     eprintln!("ferrium: cannot delete the zoom levels: {error}");

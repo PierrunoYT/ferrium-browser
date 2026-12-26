@@ -133,6 +133,10 @@
   #panel header div button { width: auto; padding: 0 12px; color: var(--muted); font-size: 16px; font-weight: 600; }
   #panel header div button[aria-pressed=true] { color: var(--text); }
   #clear, #enable { width: auto; padding: 0 12px; }
+  /* The search field has no room next to these. */
+  #panel header #periods { flex: 1 1 auto; justify-content: end; }
+  #panel header #periods button { font-size: inherit; color: inherit; background: var(--field); }
+  #panel header #periods button:hover { background: var(--hover); }
   #search {
     flex: 1 1 140px; min-width: 0; max-width: 260px; height: 32px; padding: 0 14px; border: 0; border-radius: 16px; outline: 0;
     background: var(--field); color: inherit; font: inherit; -webkit-user-select: text; user-select: text;
@@ -221,6 +225,11 @@
       <button id="settings">Settings</button>
     </div>
     <button id="clear">Clear history</button>
+    <div id="periods" role="group" aria-label="Clear history" hidden>
+      <button data-hours="1">Last hour</button>
+      <button data-hours="24">Last day</button>
+      <button>Everything</button>
+    </div>
     <button id="enable"></button>
     <input id="search" type="search" aria-label="Search" placeholder="Search" autocomplete="off" spellcheck="false">
     <button id="close" aria-label="Close" title="Close (Esc)"><svg viewBox="0 0 16 16"><path d="m3 3 10 10M13 3 3 13"/></svg></button>
@@ -460,12 +469,10 @@
     $("empty").hidden = true;
     $("search").value = "";
     for (const name in panels) $(name).ariaPressed = String(name === panel);
-    $("clear").hidden = panel !== "history";
+    askToClear(false);
     $("enable").hidden = $("blocker").hidden = panel !== "adBlocking";
     $("panel").classList.toggle("scrolling", panel === "adBlocking" || panel === "settings");
-    $("search").hidden = panel === "settings";
     $("engines").hidden = $("more").hidden = panel !== "settings";
-    askToClear(false);
     askToForget(false);
     if (panel) $("search").focus();
   }
@@ -500,7 +507,21 @@
       };
     };
   }
-  const askToClear = askTwice("clear", "Clear history", "Click again to clear all", "clearHistory");
+  // Offers what to clear in place of the search field, or shows that again.
+  function askToClear(ask) {
+    $("periods").hidden = !ask;
+    $("clear").hidden = ask || shownPanel !== "history";
+    $("search").hidden = ask || shownPanel === "settings";
+  }
+  $("clear").onclick = () => { askToClear(true); $("periods").firstElementChild.focus(); };
+  $("periods").onclick = event => {
+    const choice = event.target.closest("button");
+    if (!choice) return;
+    send("clearHistory", { hours: Number(choice.dataset.hours) || null });
+    $("search").value = "";
+    askToClear(false);
+    $("search").focus();
+  };
   const askToForget = askTwice("forget", "Delete cookies and site data", "Click again to delete all", "clearSiteData");
 
   const dates = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -800,7 +821,10 @@
   $("search").oninput = window.refreshPanel;
   $("panel").onkeydown = event => {
     const unsaved = event.target === $("rules") && $("rules").value !== savedRules;
-    if (event.key === "Escape" && !unsaved) send("hidePanel");
+    if (event.key !== "Escape" || unsaved) return;
+    if ($("periods").hidden) return send("hidePanel");
+    askToClear(false);
+    $("clear").focus();
   };
   $("field").onsubmit = event => {
     event.preventDefault();

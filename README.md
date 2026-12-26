@@ -52,7 +52,8 @@ Ferrium is one of the open-source desktop apps from [Pierruno](https://pierruno.
 - **Downloads.** A list shows the downloads of the window and opens their folder. On Windows, it asks before it
   keeps programs.
 - **History.** Ferrium keeps the pages you visit, on your computer only, and suggests them while you type an
-  address. You can search the history, remove single pages or clear it, which also forgets the sizes of sites.
+  address. You can search the history, remove single pages, or clear the last hour, the last day or everything.
+  Clearing everything also forgets the sizes of sites.
 - **Cookies.** The settings have a button that deletes the cookies and everything else that websites keep.
 - **Private windows.** When you close one, Ferrium forgets its pages, cookies and logins. Bookmarks, downloads
   and changed settings stay. Websites and your network still see your visits.

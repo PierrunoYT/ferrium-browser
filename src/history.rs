@@ -119,6 +119,18 @@ impl History {
         Ok(())
     }
 
+    /// Removes the pages whose last visit was in these last hours.
+    pub fn clear_last(&mut self, hours: u32) -> io::Result<()> {
+        let since = now().saturating_sub(u64::from(hours) * 60 * 60);
+        let _lock = lock(&self.path)?;
+        // Another running Ferrium may have added pages.
+        let (mut pages, _) = read(&self.path)?;
+        pages.retain(|page| page.time < since);
+        write(&self.path, &pages)?;
+        self.pages = pages;
+        Ok(())
+    }
+
     pub fn clear(&mut self) -> io::Result<()> {
         let _lock = lock(&self.path)?;
         write(&self.path, &[])?;
@@ -243,6 +255,25 @@ mod tests {
         History::open(&folder.0).clear().unwrap();
         history.set_title("https://mail.test/", "Mail (2)").unwrap();
         assert!(History::open(&folder.0).pages.is_empty());
+    }
+
+    #[test]
+    fn clears_only_the_last_hours() {
+        let folder = Folder::new("history-hours");
+        let page = |name: &str, age: u64| VisitedPage {
+            url: format!("https://{name}.test/"),
+            title: name.into(),
+            time: now() - age,
+            visits: 1,
+        };
+        let mut history = History::open(&folder.0);
+        write(&history.path, &[page("old", 25 * 3600), page("today", 2 * 3600)]).unwrap();
+        // Another running Ferrium.
+        History::open(&folder.0).visit("https://new.test/", "new").unwrap();
+        history.clear_last(1).unwrap();
+        assert_eq!(found(&history, ""), ["today", "old"]);
+        history.clear_last(24).unwrap();
+        assert_eq!(found(&History::open(&folder.0), ""), ["old"]);
     }
 
     #[test]

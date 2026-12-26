@@ -490,7 +490,8 @@ class App:
                    "mute": 'keystroke "m"', "private window": 'keystroke "n"',
                    "downloads": 'keystroke "l"', "duplicate": 'keystroke "k"', "reopen": 'keystroke "t"',
                    "zoom in": 'keystroke "="', "zoom reset": 'keystroke "0"', "bookmark": 'keystroke "d"',
-                   "bookmarks": 'keystroke "b"', "reload without cache": 'keystroke "r"'}[action]
+                   "bookmarks": 'keystroke "b"', "reload without cache": 'keystroke "r"',
+                   "history": 'keystroke "y"'}[action]
             held = ("{control down, shift down}" if action.startswith("move")
                     else "{command down, shift down}" if action in ("private window", "duplicate", "reopen",
                                                                     "reload without cache")
@@ -506,7 +507,8 @@ class App:
                       "downloads": "ctrl+j", "duplicate": "ctrl+shift+k",
                       "reopen": "ctrl+shift+t", "zoom in": "ctrl+equal",
                       "zoom reset": "ctrl+0", "bookmark": "ctrl+d",
-                      "bookmarks": "ctrl+shift+o", "reload without cache": "ctrl+shift+r"}[action])
+                      "bookmarks": "ctrl+shift+o", "reload without cache": "ctrl+shift+r",
+                      "history": "ctrl+h"}[action])
 
     def type(self, text):
         """Types text on Windows and Linux."""
@@ -1314,6 +1316,51 @@ def test_renames_a_bookmark():
     app.script("key code 36") if MAC else app.key("Return")
     wait_for("the bookmark has its old title", lambda: '"title": "Great"' in saved("bookmarks.json"))
     app.press("bookmarks")
+
+
+def clear_history(period):
+    """Clears a part of the history: 0 for the last hour, 1 for the last day and 2 for everything."""
+    app.press("history")
+    time.sleep(1)
+    left, top, width, _ = app.bounds()
+    # On macOS, the button is next to the one that closes the list, and "Everything" is in the line below.
+    x, y = left + width - max(24, (width - 800) // 2) - 44 - 40, top + TITLE_BAR + TOOLBAR + 36
+    if MAC:
+        # The keyboard only goes to text fields there, until the first choice gets it.
+        app.click(x, y)
+    else:
+        app.key("shift+Tab")
+        time.sleep(0.2)
+        app.key("space")
+    time.sleep(0.5)
+    app.screenshot("clear_history")
+    if MAC and period == 2:
+        app.click(x, y + 44)
+    else:
+        for _ in range(period):
+            app.key("Tab")
+            time.sleep(0.2)
+        app.script("key code 49") if MAC else app.key("space")
+    time.sleep(0.5)
+    app.press("history")
+
+
+def test_clears_the_last_hour():
+    app.start_anew()
+    app.stop()
+    # The oldest visit is first in this file.
+    file = app.profile / "history.jsonl"
+    old = {"url": "https://old.test/", "title": "Old", "time": int(time.time()) - 7200, "visits": 1}
+    file.write_text(json.dumps(old) + "\n" + saved("history.jsonl"))
+    app.start()
+    wait_title("home")
+    app.focus()
+    wait_for("the visit was not saved", lambda: url("a", "home") in saved("history.jsonl"))
+    clear_history(0)
+    wait_for("the last visit is still there", lambda: url("a", "home") not in saved("history.jsonl"))
+    check("https://old.test/" in saved("history.jsonl"), "an older visit is gone, too")
+    clear_history(2)
+    wait_for("the old visit is still there", lambda: "https://old.test/" not in saved("history.jsonl"))
 
 
 def widths_of(name):
