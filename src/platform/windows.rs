@@ -65,7 +65,7 @@ use super::{
     requests,
     shortcuts::{Key, Modifiers, shortcut},
 };
-use crate::{MenuEntry, TabId, UserEvent, blocker::Blocker};
+use crate::{MenuEntry, SHELL_HEIGHT, TabId, UserEvent, blocker::Blocker};
 
 pub const START_HINT: &str =
     "It needs the Microsoft Edge WebView2 Runtime, which is included in Windows 11.";
@@ -473,7 +473,7 @@ impl Host {
         let mut builder = builder
             // Sharing the environment shares the cookies and lets popups reach their opener.
             .with_environment(shell.environment())
-            .with_bounds(page_bounds(window, true));
+            .with_bounds(page_bounds(window, Some(SHELL_HEIGHT)));
         if let Some(profile) = &self.private {
             builder = builder.with_incognito(true).with_profile_name(&profile.name);
         }

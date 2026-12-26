@@ -96,7 +96,8 @@ that websites cannot reach them. It is in front of the pages and becomes higher 
   could keep a program. Without an answer, the download never ends, and its file goes when Ferrium closes.
 - **On Windows, keep the check of each request fast.** Every request of a page waits for it, on the thread
   that also draws the window. WebKit gets the whole list of ads instead and checks by itself.
-- `SHELL_HEIGHT` in `main.rs` must equal the heights of `#strip` and `#bar` in `shell.html` together.
+- `SHELL_HEIGHT` in `main.rs` must equal the heights of `#strip` and `#bar` in `shell.html` together, and
+  `BOOKMARKS_BAR_HEIGHT` that of `#favorites`. `--toolbar` there has the same sums.
 
 ## Testing the app
 

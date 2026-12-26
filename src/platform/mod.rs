@@ -63,26 +63,28 @@ mod bounds {
 
     use crate::SHELL_HEIGHT;
 
+    /// `toolbar` is what the page leaves free at the top, or `None` if the toolbar is hidden. `shell_height`
+    /// also has what covers the page.
     pub fn layout(
         window: &Window,
         shell: &WebView,
         page: &WebView,
-        shell_visible: bool,
+        toolbar: Option<f64>,
         shell_height: Option<f64>,
     ) -> wry::Result<()> {
         let size = window.inner_size();
         let height = shell_height.map_or(size.height, |height| physical(window, height));
         shell.set_bounds(rect(0, size.width, height.min(size.height)))?;
-        page.set_bounds(page_bounds(window, shell_visible))
+        page.set_bounds(page_bounds(window, toolbar))
     }
 
     pub fn shell_bounds(window: &Window) -> Rect {
         rect(0, window.inner_size().width, physical(window, SHELL_HEIGHT))
     }
 
-    pub fn page_bounds(window: &Window, shell_visible: bool) -> Rect {
+    pub fn page_bounds(window: &Window, toolbar: Option<f64>) -> Rect {
         let size = window.inner_size();
-        let top = if shell_visible { physical(window, SHELL_HEIGHT) } else { 0 };
+        let top = toolbar.map_or(0, |height| physical(window, height));
         rect(top, size.width, size.height.saturating_sub(top))
     }
 

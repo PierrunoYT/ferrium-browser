@@ -8,6 +8,7 @@ Notable changes to Ferrium are listed here. The format follows
 
 ### Added
 
+- A bar with your bookmarks below the address bar. Turn it on in the settings, or with Ctrl+Shift+B, or ⇧⌘B on macOS.
 - "Clear history" asks whether to clear the last hour, the last day or everything.
 - Ctrl+Shift+R, or ⇧⌘R on macOS, reloads a page without the cache, so that it shows the latest version of everything.
 

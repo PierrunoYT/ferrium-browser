@@ -58,7 +58,9 @@ use super::{
         open_from_page,
     },
 };
-use crate::{Command, FindQuery, MenuEntry, Panel, TabId, UserEvent, blocker::Blocker, engine};
+use crate::{
+    Command, FindQuery, MenuEntry, Panel, SHELL_HEIGHT, TabId, UserEvent, blocker::Blocker, engine,
+};
 
 pub const START_HINT: &str = "It needs macOS 12 or later.";
 /// Without the Safari part, many sites call the browser unsupported.
@@ -201,7 +203,7 @@ impl Host {
             .with_user_agent(USER_AGENT)
             // By default, wry gives every site the camera and microphone without asking.
             .with_permission_handler(|_| PermissionResponse::Default)
-            .with_bounds(page_bounds(window, true))
+            .with_bounds(page_bounds(window, Some(SHELL_HEIGHT)))
             .build_as_child(window)?;
         // Suggestions of the address bar cover the page, so the shell has to be in front.
         let (front, back) = (shell.webview(), tab.webview());
@@ -377,6 +379,12 @@ fn menu(commands: &mut Vec<(MenuId, Command)>) -> muda::Result<Menu> {
                 cmd | Modifiers::ALT,
                 Code::KeyB,
                 Command::TogglePanel(Panel::Bookmarks),
+            ),
+            &item(
+                "Show or Hide Bookmarks Bar",
+                cmd | Modifiers::SHIFT,
+                Code::KeyB,
+                Command::ToggleBookmarksBar,
             ),
         ],
     )?;

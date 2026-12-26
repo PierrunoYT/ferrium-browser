@@ -80,11 +80,13 @@ pub struct Settings {
     pub check_version: bool,
     /// Whether to open the tabs of the last time at the start.
     pub restore_tabs: bool,
+    /// Whether to show the bookmarks below the address bar.
+    pub bookmarks_bar: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { search: SearchEngine::default(), check_version: true, restore_tabs: true }
+        Self { search: SearchEngine::default(), check_version: true, restore_tabs: true, bookmarks_bar: false }
     }
 }
 

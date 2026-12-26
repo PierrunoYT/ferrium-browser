@@ -436,24 +436,25 @@ pub fn popup_response(tab: &WebView) -> NewWindowResponse {
     NewWindowResponse::Create { webview: tab.webview() }
 }
 
-/// GTK sizes the webviews itself, given the height of the toolbar.
+/// GTK sizes the webviews itself, given the height of the toolbar. `toolbar` is what the page leaves free at the
+/// top, or `None` if the toolbar is hidden. `shell_height` also has what covers the page.
 pub fn layout(
     window: &Window,
     shell: &WebView,
     page: &WebView,
-    shell_visible: bool,
+    toolbar: Option<f64>,
     shell_height: Option<f64>,
 ) -> wry::Result<()> {
     // GTK would enlarge a window that is too small for this.
     let window_height = window.inner_size().to_logical::<f64>(window.scale_factor()).height;
     let shell_height = shell_height.map(|height| height.min(window_height));
     if let Some(container) = shell.webview().parent() {
-        container.set_visible(shell_visible || shell_height.is_some_and(|height| height < SHELL_HEIGHT));
+        container.set_visible(toolbar.is_some() || shell_height.is_some_and(|height| height < SHELL_HEIGHT));
         container.set_valign(if shell_height.is_some() { gtk::Align::Start } else { gtk::Align::Fill });
         container.set_size_request(-1, shell_height.unwrap_or(SHELL_HEIGHT).round() as i32);
     }
     if let Some(container) = page.webview().parent() {
-        container.set_margin_top(if shell_visible { SHELL_HEIGHT as i32 } else { 0 });
+        container.set_margin_top(toolbar.unwrap_or_default() as i32);
     }
     Ok(())
 }

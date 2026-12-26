@@ -61,6 +61,10 @@ const PICKER: &str = include_str!("picker.js");
 const PICKER_CHECK: Duration = Duration::from_millis(200);
 /// Height of the tab strip and toolbar in logical pixels; must match `#strip` and `#bar` in `shell.html`.
 const SHELL_HEIGHT: f64 = 82.0;
+/// Height of the bookmarks bar in logical pixels; must match `#favorites` in `shell.html`.
+const BOOKMARKS_BAR_HEIGHT: f64 = 34.0;
+/// How many bookmarks to put there. More do not fit on any screen.
+const MAX_BAR_BOOKMARKS: usize = 60;
 /// How long new titles wait, so that a page that changes its title all the time cannot keep Ferrium busy.
 const TITLE_REST: Duration = Duration::from_millis(100);
 const MAX_TITLE: usize = 300;
@@ -170,6 +174,9 @@ enum Command {
     CheckVersion(bool),
     /// Whether to open the tabs of the last time at the start.
     RestoreTabs(bool),
+    /// Whether to show the bookmarks below the address bar.
+    ShowBookmarksBar(bool),
+    ToggleBookmarksBar,
     /// Has the system open links with Ferrium.
     BecomeDefaultBrowser,
     /// Keeps a download that could harm the computer.
@@ -246,6 +253,7 @@ struct ShellSettings {
     version: &'static str,
     check_version: bool,
     restore_tabs: bool,
+    bookmarks_bar: bool,
     search: SearchEngine,
     /// All search engines with their names.
     engines: [(SearchEngine, &'static str); SearchEngine::ALL.len()],
@@ -1167,9 +1175,10 @@ impl App {
 
     fn show_settings(&self) -> wry::Result<()> {
         let engines = SearchEngine::ALL.map(|engine| (engine, engine.name()));
-        let Settings { search, check_version, restore_tabs } = self.settings.get();
+        let Settings { search, check_version, restore_tabs, bookmarks_bar } = self.settings.get();
         let version = version::CURRENT;
-        let settings = ShellSettings { version, check_version, restore_tabs, search, engines };
+        let settings =
+            ShellSettings { version, check_version, restore_tabs, bookmarks_bar, search, engines };
         self.call_shell("showSettings", &settings)
     }
 
@@ -1453,6 +1462,9 @@ impl App {
         if bookmarks_changed || settings.search != before.search {
             self.fill_start_pages()?;
         }
+        if bookmarks_changed || settings.bookmarks_bar != before.bookmarks_bar {
+            self.fill_bookmarks_bar()?;
+        }
         if bookmarks_changed && self.panel == Some(Panel::Bookmarks) {
             self.call_shell("refreshPanel", &())?;
         }
@@ -1505,7 +1517,16 @@ impl App {
             return self.notify("Could not save the bookmarks");
         }
         self.fill_start_pages()?;
+        self.fill_bookmarks_bar()?;
         self.render()
+    }
+
+    /// Shows or hides the bookmarks bar, as the settings say.
+    fn fill_bookmarks_bar(&self) -> wry::Result<()> {
+        let list = self.bookmarks.list();
+        let shown = self.settings.get().bookmarks_bar.then(|| &list[..list.len().min(MAX_BAR_BOOKMARKS)]);
+        self.call_shell("showBookmarksBar", &shown)?;
+        self.layout()
     }
 
     /// Shows the settings as they were if the change cannot be saved.
@@ -1837,6 +1858,9 @@ impl App {
             // The toolbar crashed while it showed the note.
             self.note_fullscreen(Some(self.tabs[self.active].id))?;
         }
+        if command == Command::Ready {
+            self.fill_bookmarks_bar()?;
+        }
         let count = self.tabs.len();
         let page = self.tabs[self.active].webview();
         match command {
@@ -2077,6 +2101,18 @@ impl App {
             Command::RestoreTabs(restore) => {
                 self.change_settings(|settings| settings.restore_tabs = restore)?;
             }
+            Command::ShowBookmarksBar(show) => {
+                self.change_settings(|settings| settings.bookmarks_bar = show)?;
+                self.fill_bookmarks_bar()?;
+            }
+            Command::ToggleBookmarksBar => {
+                let show = !self.settings.get().bookmarks_bar;
+                self.change_settings(|settings| settings.bookmarks_bar = show)?;
+                self.fill_bookmarks_bar()?;
+                if self.panel == Some(Panel::Settings) {
+                    self.show_settings()?;
+                }
+            }
             Command::ShowNewVersion => self.open_tab(Some(version::DOWNLOAD_PAGE))?,
             Command::ClearHistory { hours: Some(hours) } => {
                 self.change_history(|history| history.clear_last(hours))?;
@@ -2236,12 +2272,14 @@ impl App {
             return Ok(());
         }
         let page = self.tabs[self.active].webview();
+        let bar = if self.settings.get().bookmarks_bar { BOOKMARKS_BAR_HEIGHT } else { 0.0 };
+        let toolbar = SHELL_HEIGHT + bar;
         // Without a height, the toolbar fills the window.
         let height = match self.fullscreen_note {
             Some(_) => Some(FULLSCREEN_NOTE_HEIGHT),
-            None => self.panel.is_none().then_some(SHELL_HEIGHT + self.suggestions_height),
+            None => self.panel.is_none().then_some(toolbar + self.suggestions_height),
         };
-        platform::layout(window, shell, page, self.shell_visible(), height)
+        platform::layout(window, shell, page, self.shell_visible().then_some(toolbar), height)
     }
 
     fn apply_fullscreen(&self) -> wry::Result<()> {

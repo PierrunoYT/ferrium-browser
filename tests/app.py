@@ -491,10 +491,10 @@ class App:
                    "downloads": 'keystroke "l"', "duplicate": 'keystroke "k"', "reopen": 'keystroke "t"',
                    "zoom in": 'keystroke "="', "zoom reset": 'keystroke "0"', "bookmark": 'keystroke "d"',
                    "bookmarks": 'keystroke "b"', "reload without cache": 'keystroke "r"',
-                   "history": 'keystroke "y"'}[action]
+                   "history": 'keystroke "y"', "bookmarks bar": 'keystroke "b"'}[action]
             held = ("{control down, shift down}" if action.startswith("move")
                     else "{command down, shift down}" if action in ("private window", "duplicate", "reopen",
-                                                                    "reload without cache")
+                                                                    "reload without cache", "bookmarks bar")
                     else "{command down, option down}" if action in ("downloads", "bookmarks")
                     else "control down" if action == "mute" else "command down")
             self.script(f"{key} using {held}")
@@ -508,7 +508,7 @@ class App:
                       "reopen": "ctrl+shift+t", "zoom in": "ctrl+equal",
                       "zoom reset": "ctrl+0", "bookmark": "ctrl+d",
                       "bookmarks": "ctrl+shift+o", "reload without cache": "ctrl+shift+r",
-                      "history": "ctrl+h"}[action])
+                      "history": "ctrl+h", "bookmarks bar": "ctrl+shift+b"}[action])
 
     def type(self, text):
         """Types text on Windows and Linux."""
@@ -1316,6 +1316,48 @@ def test_renames_a_bookmark():
     app.script("key code 36") if MAC else app.key("Return")
     wait_for("the bookmark has its old title", lambda: '"title": "Great"' in saved("bookmarks.json"))
     app.press("bookmarks")
+
+
+def test_shows_a_bookmarks_bar():
+    app.start_anew()
+
+    def click_first_bookmark():
+        left, top, *_ = app.bounds()
+        app.click(left + 40, top + TITLE_BAR + TOOLBAR + 15)
+
+    app.go(url("a", "kept"))
+    wait_title("kept")
+    app.press("bookmark")
+    wait_for("the bookmark was not saved", lambda: '"kept probe' in saved("bookmarks.json"))
+    app.press("bookmarks bar")
+    wait_for("the setting was not saved", lambda: '"bookmarks_bar": true' in saved("settings.json"))
+    app.go(url("a", "links", link=url("a", "target")))
+    wait_title("links")
+    app.screenshot("bookmarks_bar")
+    # The page is below the bar. Its link begins at once.
+    left, top, *_ = app.bounds()
+    app.click(left + 200, top + TITLE_BAR + TOOLBAR + 34 + 8)
+    wait_title("target")
+    click_first_bookmark()
+    wait_title("kept")
+    app.go(url("a", "other"))
+    wait_title("other")
+    app.stop()
+    app.start()
+    wait_title("other")
+    app.focus()
+    time.sleep(1)
+    click_first_bookmark()
+    wait_title("kept")
+    app.go(url("a", "links", link=url("a", "target")))
+    wait_title("links")
+    app.press("bookmarks bar")
+    wait_for("the setting was not saved", lambda: '"bookmarks_bar": false' in saved("settings.json"))
+    time.sleep(0.5)
+    # The place of the bar belongs to the page again.
+    click_first_bookmark()
+    wait_title("target")
+    app.start_anew()
 
 
 def clear_history(period):

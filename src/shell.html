@@ -10,6 +10,8 @@
 <style>
   :root {
     color-scheme: light dark;
+    /* The height of everything above the page. */
+    --toolbar: 82px;
     --strip: #e4ddd8;
     --bar: #fbf9f7;
     --field: #eee8e4;
@@ -29,6 +31,7 @@
       --accent: #e8794a;
     }
   }
+  :root:has(#favorites:not([hidden])) { --toolbar: 116px; }
   :root.private { --strip: #cfc3e0; }
   @media (prefers-color-scheme: dark) { :root.private { --strip: #33264d; } }
   * { box-sizing: border-box; }
@@ -109,6 +112,13 @@
   #star[aria-pressed=true] { color: var(--accent); }
   #star[aria-pressed=true] svg { fill: currentColor; }
 
+  #favorites { display: flex; align-items: center; gap: 2px; height: 34px; padding: 0 8px 4px; overflow-x: auto; scrollbar-width: none; }
+  #favorites button {
+    display: block; width: auto; max-width: 180px; height: 28px; padding: 0 10px; overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap;
+  }
+  #favorites span { padding: 0 10px; color: var(--muted); }
+
   /* While this is shown, only its height is left of the toolbar. */
   #fullscreen {
     position: fixed; inset: 0; z-index: 1; height: 44px; line-height: 44px; text-align: center; font-size: 14px;
@@ -124,7 +134,7 @@
   #suggestions strong { flex: none; color: var(--accent); font-size: 12px; font-weight: 600; }
 
   /* Ferrium gives the toolbar the whole window while this is shown. */
-  #panel { display: flex; flex-direction: column; align-items: center; height: calc(100vh - 82px); padding: 0 24px; }
+  #panel { display: flex; flex-direction: column; align-items: center; height: calc(100vh - var(--toolbar)); padding: 0 24px; }
   #panel > * { width: 100%; max-width: 800px; }
   #panel header { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 20px 44px 12px 0; }
   /* Stays in its corner when wide fonts leave no room for everything in one line. */
@@ -215,6 +225,7 @@
   <button id="lists" aria-label="Bookmarks, history, ad blocking and settings"><svg viewBox="0 0 16 16"><path d="M3 3h10M3 8h10M3 13h10"/></svg></button>
 </div>
 <ul id="suggestions" role="listbox" aria-label="Suggestions" hidden></ul>
+<div id="favorites" role="toolbar" aria-label="Bookmarks" hidden></div>
 <div id="panel" role="region" aria-label="Bookmarks, history, ad blocking and settings" hidden>
   <header>
     <div>
@@ -253,6 +264,7 @@
     <p>Links in other programs can open in Ferrium.</p>
     <button id="becomeDefault" class="text">Make Ferrium the default browser</button>
     <h2>Bookmarks</h2>
+    <label><input id="bookmarksBar" type="checkbox">Show bookmarks below the address bar</label>
     <p>Other browsers can export their bookmarks to an HTML file, and import the one that Ferrium saves in your downloads. Folders are not kept.</p>
     <div class="row">
       <button id="import" class="text">Import bookmarks</button>
@@ -477,10 +489,36 @@
     if (panel) $("search").focus();
   }
 
-  window.showSettings = ({ version, check_version, restore_tabs, search, engines }) => {
+  // Opens the page with the main button, and in a new tab with the middle one or Ctrl.
+  function opensPage(button, url) {
+    button.onclick = event => send(event.ctrlKey || event.metaKey ? "openInNewTab" : "navigate", url);
+    button.onmousedown = event => { if (event.button === 1) event.preventDefault(); };
+    button.onauxclick = event => { if (event.button === 1) send("openInNewTab", url); };
+  }
+
+  // Without bookmarks, the bar is off. A list may be empty.
+  window.showBookmarksBar = bookmarks => {
+    const bar = $("favorites");
+    bar.hidden = bookmarks === null;
+    bar.replaceChildren(...(bookmarks ?? []).map(({ title, url }) => {
+      const button = document.createElement("button");
+      button.textContent = title || url;
+      button.title = title ? `${title}\n${url}` : url;
+      opensPage(button, url);
+      return button;
+    }));
+    if (bookmarks?.length === 0) {
+      const empty = document.createElement("span");
+      empty.textContent = "The star in the address bar adds bookmarks here.";
+      bar.append(empty);
+    }
+  };
+
+  window.showSettings = ({ version, check_version, restore_tabs, bookmarks_bar, search, engines }) => {
     $("version").textContent = version;
     $("checkVersion").checked = check_version;
     $("restoreTabs").checked = restore_tabs;
+    $("bookmarksBar").checked = bookmarks_bar;
     $("engines").querySelector("div").replaceChildren(...engines.map(([id, name]) => {
       const label = document.createElement("label");
       const choice = document.createElement("input");
@@ -543,9 +581,7 @@
       open.title = `Show in folder: ${url}`;
       open.onclick = () => send("showDownload", url);
     } else {
-      open.onclick = event => send(event.ctrlKey || event.metaKey ? "openInNewTab" : "navigate", url);
-      open.onmousedown = event => { if (event.button === 1) event.preventDefault(); };
-      open.onauxclick = event => { if (event.button === 1) send("openInNewTab", url); };
+      opensPage(open, url);
     }
     const remove = document.createElement("button");
     remove.title = remove.ariaLabel = waiting ? "Delete" : "Remove";
@@ -776,6 +812,7 @@
   $("update").onclick = () => send("showNewVersion");
   $("checkVersion").onchange = event => send("checkVersion", event.target.checked);
   $("restoreTabs").onchange = event => send("restoreTabs", event.target.checked);
+  $("bookmarksBar").onchange = event => send("showBookmarksBar", event.target.checked);
   $("becomeDefault").onclick = () => send("becomeDefaultBrowser");
   $("export").onclick = () => send("exportBookmarks");
   $("import").onclick = () => $("file").click();
@@ -865,7 +902,7 @@
       window.focusAddress();
     }
   };
-  $("tabs").onwheel = event => { $("tabs").scrollLeft += event.deltaY; };
+  $("tabs").onwheel = $("favorites").onwheel = event => { event.currentTarget.scrollLeft += event.deltaY; };
   $("tabs").onkeydown = event => {
     const all = [...$("tabs").children];
     const index = all.indexOf(event.target);

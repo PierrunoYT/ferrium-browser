@@ -54,6 +54,7 @@ pub fn shortcut(key: Key, modifiers: Modifiers) -> Option<Command> {
         (false, false, false, Function(11)) => Command::ToggleFullscreen,
         (true, false, false, Char('d')) => Command::ToggleBookmark,
         (true, true, false, Char('o')) => Command::TogglePanel(Panel::Bookmarks),
+        (true, true, false, Char('b')) => Command::ToggleBookmarksBar,
         (true, false, false, Char('h')) => Command::TogglePanel(Panel::History),
         (true, false, false, Char('j')) => Command::TogglePanel(Panel::Downloads),
         (true, false, false, Char(',')) => Command::TogglePanel(Panel::Settings),
