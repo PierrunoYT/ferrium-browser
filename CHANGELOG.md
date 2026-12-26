@@ -13,6 +13,7 @@ Notable changes to Ferrium are listed here. The format follows
   It learns which page the visit comes from, as in other browsers.
 - On Windows, the list of downloads shows your downloads, also those of tabs that have closed since. The one of
   WebView2, which Ferrium showed before, can stay empty.
+- On Windows, the ad blocker also uses rules that replace the first page of a new tab.
 - A note tells when a download starts.
 - The Windows installer only runs the setup of WebView2 that it downloads if Microsoft has signed it.
 

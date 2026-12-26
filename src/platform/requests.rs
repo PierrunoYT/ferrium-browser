@@ -513,27 +513,26 @@ fn answer_popup(
     let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
     let (id, method) = (&event["requestId"], text(&event["request"]["method"]));
     let url = text(&event["request"]["url"]);
+    let fulfill = |code: u16, header: &str, value: &str, body: &[u8]| {
+        let headers = json!([
+            { "name": header, "value": value },
+            { "name": "Cache-Control", "value": "no-store" },
+        ]);
+        let body = BASE64_STANDARD.encode(body);
+        let answer = json!({ "requestId": id, "responseCode": code, "responseHeaders": headers, "body": body });
+        (w!("Fetch.fulfillRequest"), answer)
+    };
     let (action, parameters) = match judge(blocker, &url, &url, "document", &method) {
         Verdict::Block => {
             counter.notice.set(true);
-            let headers = json!([
-                { "name": "Content-Type", "value": "text/html; charset=utf-8" },
-                { "name": "Cache-Control", "value": "no-store" },
-            ]);
-            let body = BASE64_STANDARD.encode(engine::BLOCKED_PAGE);
-            let answer = json!({ "requestId": id, "responseCode": 403, "responseHeaders": headers, "body": body });
-            (w!("Fetch.fulfillRequest"), answer)
+            fulfill(403, "Content-Type", "text/html; charset=utf-8", engine::BLOCKED_PAGE.as_bytes())
         }
+        Verdict::Replace { kind, content } => fulfill(200, "Content-Type", &kind, &content),
         // Others may carry data, which the server expects at the original address.
-        Verdict::Redirect(clean) if method == "GET" => {
-            let headers = json!([
-                { "name": "Location", "value": clean },
-                { "name": "Cache-Control", "value": "no-store" },
-            ]);
-            let answer = json!({ "requestId": id, "responseCode": 307, "responseHeaders": headers });
-            (w!("Fetch.fulfillRequest"), answer)
+        Verdict::Redirect(clean) if method == "GET" => fulfill(307, "Location", &clean, &[]),
+        Verdict::Redirect(_) | Verdict::Allow => {
+            (w!("Fetch.continueRequest"), json!({ "requestId": id }))
         }
-        _ => (w!("Fetch.continueRequest"), json!({ "requestId": id })),
     };
     call_devtools(webview, action, parameters, |_| Ok(()))
 }
