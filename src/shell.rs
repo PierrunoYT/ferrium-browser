@@ -183,6 +183,10 @@ pub struct ShellState<'a> {
     pub small: bool,
     /// Whether this is a further window, whose tabs go to the archive when it closes.
     pub another: bool,
+    /// Whether this window shows the tabs of the main one, which alone can change spaces and folders.
+    pub linked: bool,
+    /// Whether windows share their tabs from the next start on.
+    pub share_windows: bool,
     /// Whether spaces can have their own logins.
     pub has_own_logins: bool,
     pub url: Cow<'a, str>,

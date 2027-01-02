@@ -69,7 +69,7 @@ impl App {
 
     /// Whether a tab can go to another window. It moves by its address, so a pinned one would lose its pin.
     pub fn can_move(&self, index: usize) -> bool {
-        self.address_to_move(index).is_some()
+        self.linked.is_none() && self.address_to_move(index).is_some()
     }
 
     /// The address that a tab moves with. If the user has asked for another page that is still loading, it is that one.
@@ -88,7 +88,7 @@ impl App {
 
     /// Whether this window has tabs that can go to the main one. Those of a private window must not.
     pub fn can_move_to_main(&self) -> bool {
-        matches!(self.kind(), Kind::Another | Kind::Small)
+        !self.linked_follower() && matches!(self.kind(), Kind::Another | Kind::Small)
     }
 
     pub fn move_to_new_window(&mut self, index: usize) -> wry::Result<()> {

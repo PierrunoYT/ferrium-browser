@@ -164,7 +164,7 @@ impl App {
                 actions.push((name, command));
             }
         };
-        let can_pin = self.session.is_some() && (tab.pinned || tab.save().is_some());
+        let can_pin = self.keeps_tabs() && (tab.pinned || tab.save().is_some());
         add(self.steps.has_closed(), "Reopen closed tab", Command::ReopenTab);
         match self.steps.last() {
             Some(Step::Close(_)) => add(true, "Undo closing", Command::Undo),
@@ -175,7 +175,7 @@ impl App {
         let favorite = if tab.favorite { "Remove tab from favorites" } else { "Add tab to favorites" };
         add(can_pin, favorite, Command::ToggleFavorite(id));
         add(tab.is_away(), "Back to pinned page", Command::BackToPinned(id));
-        add(can_pin, "New folder with this tab", Command::AddFolder(vec![id]));
+        add(can_pin && !self.linked_follower(), "New folder with this tab", Command::AddFolder(vec![id]));
         add(can_pin, "Change name and icon of this tab", Command::AskForTabName(None));
         add(tab.save().is_some(), "Duplicate tab", Command::DuplicateTab(None));
         let base = self.split_base();

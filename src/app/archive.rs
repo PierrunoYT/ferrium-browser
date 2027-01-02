@@ -52,7 +52,7 @@ impl App {
 
     /// Whether the tabs of this window go to the archive when it closes, as nothing else keeps them.
     fn archives_when_closing(&self) -> bool {
-        matches!(self.kind(), Kind::Another | Kind::Small)
+        !self.linked_follower() && matches!(self.kind(), Kind::Another | Kind::Small)
     }
 
     /// Notes the tabs of a window that archives them when it closes, in case it cannot do that.
@@ -95,14 +95,23 @@ impl App {
         let tab = &self.tabs[index];
         let is_busy = tab.playing || tab.loading || tab.is_recording();
         let is_needed = tab.pinned || is_busy || on_screen.contains(&index) || tab.save().is_none();
-        !is_needed && unix_time().saturating_sub(tab.used) >= u64::from(hours) * 60 * 60
+        let old = |used| unix_time().saturating_sub(used) >= u64::from(hours) * 60 * 60;
+        if is_needed || !old(tab.used) {
+            return false;
+        }
+        let shared = self.linked.as_ref().and_then(|link| {
+            let board = link.board();
+            let index = board.ids.iter().position(|id| *id == tab.link_id)?;
+            board.session.tabs.get(index)
+        });
+        shared.is_none_or(|other| old(other.used))
     }
 
     /// Archives the tabs that the user has not looked at for long, if the settings say so. Pages first have to tell that
     /// nothing gets lost with them, such as what the user has typed.
     pub fn archive_old_tabs(&mut self) -> wry::Result<()> {
         self.next_archive_check = Instant::now() + ARCHIVE_CHECK;
-        if self.private {
+        if self.private || self.linked_follower() {
             // Nothing may remember these tabs, so they stay.
             return Ok(());
         }

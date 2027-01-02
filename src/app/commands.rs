@@ -47,6 +47,10 @@ impl App {
         if !is_about_card {
             self.hide_card()?;
         }
+        if command.manages_spaces() && self.linked_follower() {
+            self.notify("Change spaces and folders in the main window")?;
+            return Ok(true);
+        }
         let moves = matches!(
             command,
             Command::MoveActiveTab { .. }
@@ -290,6 +294,10 @@ impl App {
                 self.change_settings(|settings| settings.small_window_anywhere = open)?;
                 self.change_anywhere();
                 self.refresh_settings()?;
+            }
+            Command::ShareWindows(share) => {
+                self.change_settings(|settings| settings.share_windows = share)?;
+                self.render()?;
             }
             // Other windows have spaces of their own, and the rules are for those of the main one.
             Command::AddRoute { .. } | Command::RemoveRoute(_) if self.session.is_none() => {

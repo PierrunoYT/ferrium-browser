@@ -65,7 +65,7 @@ impl App {
         }
         let tabs: Vec<&Tab> = self.tabs.iter().filter(|tab| ids.contains(&tab.id)).collect();
         // Only the window that keeps its tabs could bring pinned ones back.
-        let can_pin = self.session.is_some();
+        let can_pin = self.keeps_tabs();
         let has_spaces = self.has_spaces();
         let mut groups = Vec::new();
 

@@ -108,6 +108,8 @@
       : taken ? "Another program has these keys. Click them to press others."
       : `This works while any window of Alp is open.${altGr}`;
   }
+  // `render` shows whether it is on.
+  $("shareWindows").onchange = event => send("shareWindows", event.target.checked);
   $("floatVideos").onchange = event => send("floatVideos", event.target.checked);
   $("developerMode").onchange = event => send("setDeveloperMode", event.target.checked);
   $("recentTabs").onchange = event => send("useRecentTabs", event.target.checked);

@@ -31,6 +31,8 @@ pub struct Page {
 
 pub struct Tab {
     pub id: TabId,
+    /// Stable across linked windows and changes of webview.
+    pub link_id: String,
     /// `None` for a restored tab that was not selected yet. The active tab always has one.
     pub page: Option<Page>,
     pub title: String,

@@ -34,6 +34,13 @@ impl App {
             eprintln!("alp: {error}");
         }
         let mut next = self.update_blocker().min(self.next_settings_check);
+        if self.linked.is_some() {
+            if Instant::now() >= self.next_link {
+                self.exchange_tabs();
+                self.next_link = Instant::now() + Duration::from_millis(300);
+            }
+            next = next.min(self.next_link);
+        }
         self.clearing.retain(|(since, ..)| since.elapsed() < CLEARING_TIME);
         if let Some((since, ..)) = self.clearing.first() {
             next = next.min(*since + CLEARING_TIME);

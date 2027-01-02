@@ -117,6 +117,8 @@ pub struct Settings {
     pub small_windows_after: Option<u32>,
     /// Whether a shortcut opens such a window from any program.
     pub small_window_anywhere: bool,
+    /// Whether all windows but private and small ones have the same tabs. Counts from the next start on.
+    pub share_windows: bool,
     /// Whether tabs show a card when the mouse rests on them.
     pub tab_previews: bool,
     /// Whether links to other sites open as a preview in pinned tabs of the sidebar.
@@ -164,6 +166,7 @@ impl Default for Settings {
             small_windows: false,
             small_windows_after: Some(6),
             small_window_anywhere: false,
+            share_windows: false,
             tab_previews: true,
             peek_from_pinned: true,
             copy_without_trackers: true,

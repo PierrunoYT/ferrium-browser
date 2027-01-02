@@ -311,6 +311,8 @@ impl App {
             peek: tab.peek_of.is_some(),
             small: self.small,
             another: self.is_another(),
+            linked: self.linked_follower(),
+            share_windows: self.settings.get().share_windows,
             has_own_logins: self.has_own_logins,
             spaces: &self.spaces,
             space: self.space,

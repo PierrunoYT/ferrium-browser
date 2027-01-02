@@ -47,6 +47,53 @@ def test_opens_another_window():
     app.start_anew()
 
 
+def test_shares_tabs_between_windows():
+    app.start_anew()
+    app.stop()
+    (app.profile / "settings.json").write_text('{"share_windows":true,"check_version":false}')
+    app.start()
+    wait_title("home")
+    app.press("new window")
+    other = app.opened("--window")
+    with app.using(other):
+        wait_title("home")
+        app.press("new tab")
+        wait_title("New tab")
+        app.go(url("a", "second"))
+        wait_title("second")
+        wait_for("the main window did not get the tab", lambda: url("a", "second") in tabs_in("session.json"))
+        app.screenshot("linked_window")
+        app.choose_in_tab_menu(1, "Pin tab")
+        def pinned():
+            return [tab["url"] for tab in json.loads(saved("session.json"))["tabs"] if tab.get("pinned")]
+        wait_for("the main window did not pin the tab", lambda: pinned() == [url("a", "second")])
+        app.choose_in_tab_menu(0, "Unpin tab", pinned=1)
+        wait_for("the main window kept the pin", lambda: not pinned())
+        app.press("move right")
+        wait_for("the tab did not move back", lambda: tabs_in("session.json")[-1] == url("a", "second"))
+    app.focus()
+    wait_title("home")
+    app.press("last tab")
+    wait_title("second")
+    app.press("move left")
+    wait_for("the second tab did not move", lambda: tabs_in("session.json")[0] == url("a", "second"))
+    with app.using(other):
+        time.sleep(1)
+        app.press("last tab")
+        wait_title("home")
+        app.press("close tab")
+        wait_title("second")
+        wait_for("the main window kept the closed tab", lambda: tabs_in("session.json") == [url("a", "second")])
+        app.close()
+    app.focus()
+    wait_title("second")
+    check(not tabs_in("archive.json"), "closing the linked window archived the shared tabs")
+    app.stop()
+    app.start()
+    wait_title("second")
+    app.start_anew()
+
+
 def test_keeps_the_tabs_of_a_window_that_crashes():
     app.start_anew()
     app.press("new window")

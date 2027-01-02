@@ -145,7 +145,8 @@ impl App {
 
     /// Only delete unreferenced profiles once the new choices are safely on disk.
     fn release_profiles(&mut self, unused: Vec<SpaceId>) -> wry::Result<()> {
-        if unused.is_empty() || !self.has_own_logins || !self.save_session(false) {
+        // Other linked windows may still be closing pages with these logins. Retry on the next start.
+        if unused.is_empty() || !self.has_own_logins || !self.save_session(false) || self.linked.is_some() {
             return Ok(());
         }
         for profile in unused {

@@ -153,6 +153,7 @@ impl TabFactory {
     ) -> wry::Result<Tab> {
         let id = self.new_id();
         Ok(Tab {
+            link_id: String::new(),
             sleeping: false,
             #[cfg(not(windows))]
             kept: None,
@@ -191,6 +192,7 @@ impl TabFactory {
         // Older versions did not keep the page that the user has pinned.
         let pinned = Some(&tab.url).filter(|url| tab.pinned && !url.is_empty());
         Tab {
+            link_id: String::new(),
             sleeping: false,
             #[cfg(not(windows))]
             kept: None,

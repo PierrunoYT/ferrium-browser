@@ -4,18 +4,62 @@
 
 //! Keeping the tabs and the place of the window for the next start, and copying links to the tabs.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, fs::File, io, path::{Path, PathBuf}};
 
 use crate::{
-    App, UserEvent, handover, links,
+    App, UserEvent, handover, linked, links, profile,
     placement::{Moves, Place},
     platform,
-    session::{SavedSplit, SavedTab, Session, SpaceId, place_near, saved_places},
+    session::{SavedSplit, SavedTab, Session, SessionFile, SpaceId, place_near, saved_places},
     split::Split,
     tab::{Tab, TabId},
 };
 #[cfg(windows)]
 use crate::{address, archive::ArchivedTab, reopen, unix_time};
+
+/// A shared lock distinguishes a live group of windows from a file left by a crash.
+pub struct Membership {
+    folder: PathBuf,
+    lease: File,
+    pub first: bool,
+    startup: Option<File>,
+}
+
+impl Membership {
+    pub fn enter(folder: &Path, create: bool) -> io::Result<Option<Self>> {
+        let path = folder.join("linked-windows");
+        if !create && !path.exists() {
+            return Ok(None);
+        }
+        let guard = profile::lock(&path)?;
+        let lease = File::options().read(true).write(true).create(true).truncate(false).open(&path)?;
+        let first = match lease.try_lock() {
+            Ok(()) => {
+                let _ = std::fs::remove_file(linked::path(folder));
+                if !create {
+                    return Ok(None);
+                }
+                lease.unlock()?;
+                true
+            }
+            Err(std::fs::TryLockError::WouldBlock) => false,
+            Err(std::fs::TryLockError::Error(error)) => return Err(error),
+        };
+        lease.lock_shared()?;
+        Ok(Some(Self { folder: folder.to_owned(), lease, first, startup: first.then_some(guard) }))
+    }
+}
+
+impl Drop for Membership {
+    fn drop(&mut self) {
+        self.startup.take();
+        if let Ok(_guard) = profile::lock(&self.folder.join("linked-windows"))
+            && self.lease.unlock().is_ok() && self.lease.try_lock().is_ok()
+        {
+            let _ = std::fs::remove_file(linked::path(&self.folder));
+        }
+    }
+}
 
 impl App {
     /// Opens what other running copies of Alp hand over from now on.
@@ -36,7 +80,16 @@ impl App {
             self.save_open_tabs();
             return false;
         }
-        let tabs: Vec<Option<SavedTab>> = self.tabs.iter().map(Tab::save).collect();
+        let session = self.snapshot(self.tabs.iter().map(Tab::save).collect());
+        let Some(file) = &mut self.session else { return false };
+        let saved = file.save(session, closing);
+        if let Err(error) = &saved {
+            eprintln!("alp: cannot save the open tabs: {error}");
+        }
+        saved.is_ok()
+    }
+
+    fn snapshot(&self, tabs: Vec<Option<SavedTab>>) -> Session {
         let places = saved_places(&tabs);
         let place = |id: TabId| places[self.position(id)?];
         let last = |(space, id): (&SpaceId, &TabId)| Some((*space, place(*id)?));
@@ -49,7 +102,7 @@ impl App {
         let active = places.get(main).copied().flatten();
         let active = active.or_else(|| place_near(main, &self.shown_tabs(), &places));
         let tabs: Vec<SavedTab> = tabs.into_iter().flatten().collect();
-        let session = Session {
+        Session {
             splits: self.splits.iter().map(split).collect(),
             active: active.unwrap_or(tabs.len()),
             tabs,
@@ -59,13 +112,77 @@ impl App {
             spaces: self.spaces.clone(),
             space: self.space,
             folders: self.folders.clone(),
-        };
-        let Some(file) = &mut self.session else { return false };
-        let saved = file.save(session, closing);
-        if let Err(error) = &saved {
-            eprintln!("alp: cannot save the open tabs: {error}");
         }
-        saved.is_ok()
+    }
+
+    pub fn linked_follower(&self) -> bool {
+        self.linked.is_some() && self.session.is_none()
+    }
+
+    pub fn keeps_tabs(&self) -> bool {
+        self.session.is_some() || self.linked.is_some()
+    }
+
+    fn board(&mut self) -> io::Result<linked::Board> {
+        let mut ids = Vec::with_capacity(self.tabs.len());
+        let mut tabs = Vec::with_capacity(self.tabs.len());
+        for tab in &mut self.tabs {
+            let saved = tab.save();
+            if saved.is_some() {
+                if tab.link_id.is_empty() {
+                    tab.link_id = profile::random_name()?;
+                }
+                ids.push(tab.link_id.clone());
+            }
+            tabs.push(saved);
+        }
+        Ok(linked::Board { session: self.snapshot(tabs), ids })
+    }
+
+    pub fn start_link(&mut self, folder: &Path) -> io::Result<()> {
+        if self.membership.is_some() && self.linked.is_none() {
+            self.linked = Some(linked::Link::create(folder, self.board()?)?);
+            self.membership.as_mut().unwrap().startup.take();
+        }
+        Ok(())
+    }
+
+    pub fn exchange_tabs(&mut self) {
+        if self.linked.is_some() && let Err(error) = self.sync_windows() {
+            eprintln!("alp: cannot share tabs between windows: {error}");
+        }
+    }
+
+    fn sync_windows(&mut self) -> wry::Result<()> {
+        // Let the owner know what not to auto-archive while another window shows it.
+        if !self.tabs.is_empty() && self.settings.get().archive_after.is_some() {
+            for index in self.on_screen() {
+                let tab = &mut self.tabs[index];
+                let now = crate::unix_time();
+                if now.saturating_sub(tab.used) >= 60 {
+                    tab.used = now;
+                }
+            }
+        }
+        let local = self.board()?;
+        let link = self.linked.as_mut().expect("a linked window");
+        let changed = link.exchange(local, self.session.is_some())?;
+        if changed && !self.tabs.is_empty() {
+            let board = link.board().clone();
+            self.apply_board(&board)?;
+        }
+        // Take over only after merging the former owner's final changes.
+        if self.session.is_none() && let Some(folder) = platform::profile_dir()
+            && !SessionFile::is_in_use(&folder) && let Some(file) = SessionFile::open(&folder)?
+        {
+            self.session = Some(file);
+            self.take_from_others(&folder).map_err(|error| io::Error::other(error.to_string()))?;
+            self.render()?;
+            self.save_session(false);
+        } else if changed {
+            self.save_session(false);
+        }
+        Ok(())
     }
 
     /// What the next start has to open besides the tabs in the file, which must not change anymore.

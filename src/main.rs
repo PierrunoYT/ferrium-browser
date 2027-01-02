@@ -33,6 +33,7 @@ mod icons;
 mod import;
 mod launch;
 mod library;
+mod linked;
 mod links;
 mod live;
 mod media;
@@ -360,6 +361,9 @@ struct App {
     /// `None` if another running Alp keeps its tabs there, if the profile cannot be written, or if the
     /// window is private.
     session: Option<SessionFile>,
+    linked: Option<linked::Link>,
+    membership: Option<app::Membership>,
+    next_link: Instant,
     /// Only for a window that puts its tabs into the archive when it closes, and has some.
     open_tabs: Option<OpenTabs>,
     /// The tabs that are on their way to another window.
@@ -535,7 +539,18 @@ impl App {
         )?;
         let shell_load = Rc::default();
         let shell = host.build_shell(&window, own_page(&mut context, &SHELL_PAGE, &proxy, &shell_load))?;
-        let has_own_logins = session.is_some() && platform::has_own_logins(&shell);
+        let settings = SettingsFile::open(&folder);
+        let regular = !private && !small && (!start.takes || session.is_some());
+        let membership = if regular {
+            app::Membership::enter(&folder, session.is_some() && settings.get().share_windows)?
+        } else {
+            None
+        };
+        let linked = match &membership {
+            Some(member) if !member.first => Some(linked::Link::join(&folder)?),
+            _ => None,
+        };
+        let has_own_logins = (session.is_some() || linked.is_some()) && platform::has_own_logins(&shell);
         let bookmarks = Bookmarks::open(&folder);
         #[cfg(windows)]
         if let Some(list) = blocker.first_list() {
@@ -608,7 +623,10 @@ impl App {
             icons: Icons::open(&folder, private),
             icons_due: None,
             histories: Histories::new(&folder),
-            settings: SettingsFile::open(&folder),
+            settings,
+            linked,
+            membership,
+            next_link: Instant::now(),
             routes: Routes::open(&folder),
             searches: Searches::open(&folder),
             shortcuts,
@@ -665,8 +683,10 @@ impl App {
         };
         #[cfg(windows)]
         let mut left = if private { Vec::new() } else { reopen::left(&folder, app.session.is_some()) };
-        if let Some(session) = &app.session {
-            app.spaces = session.saved().spaces.clone();
+        let joined = app.linked.as_ref().map(|link| link.board());
+        let saved = joined.map(|board| &board.session).or_else(|| app.session.as_ref().map(SessionFile::saved));
+        if let Some(saved) = saved {
+            app.spaces = saved.spaces.clone();
         }
         let engine = app.settings.get().search;
         // The addresses to open, and their spaces if these are known already.
@@ -680,24 +700,29 @@ impl App {
         }));
         let urls: Vec<(Option<SpaceId>, String)> = urls.collect();
         let mut active = 0;
-        let restore_all = app.settings.get().restore_tabs;
+        let restore_all = joined.is_some() || app.settings.get().restore_tabs;
         // Undoing something cannot bring back a space of the last time anymore.
         if let Some(session) = &app.session
             && let Err(error) = app.routes.keep(|id| session.saved().spaces.iter().any(|space| space.id == id))
         {
             eprintln!("alp: cannot change the rules for links: {error}");
         }
-        if let Some(session) = &app.session {
-            let Session { tabs, active: last, space, folders, last: last_tabs, splits, .. } = session.saved();
-            app.next_space = session.saved().next_space;
-            app.deleted_spaces = session.saved().deleted_spaces.clone();
+        if let Some(saved) = saved {
+            let Session { tabs, active: last, space, folders, last: last_tabs, splits, .. } = saved;
+            app.next_space = saved.next_space;
+            app.deleted_spaces = saved.deleted_spaces.clone();
             app.space = *space;
             app.folders = folders.clone();
             app.next_folder = folders.iter().map(|folder| folder.id + 1).max().unwrap_or_default();
             let tabs = tabs.iter().filter(|tab| restore_all || tab.pinned);
             // An empty tab is of no use next to the addresses to open, unless it is pinned.
-            if urls.is_empty() || tabs.clone().any(|tab| !tab.url.is_empty() || tab.pinned) {
+            if joined.is_some() || urls.is_empty() || tabs.clone().any(|tab| !tab.url.is_empty() || tab.pinned) {
                 app.tabs = tabs.map(|tab| app.factory.restore(tab)).collect();
+                if let Some(board) = joined {
+                    for (tab, id) in app.tabs.iter_mut().zip(&board.ids) {
+                        tab.link_id.clone_from(id);
+                    }
+                }
                 if restore_all {
                     let tab = |(space, index): (&SpaceId, &usize)| Some((*space, app.tabs.get(*index)?.id));
                     app.last_tabs = last_tabs.iter().filter_map(tab).collect();
@@ -725,7 +750,7 @@ impl App {
             }
         }
         // A profile from another computer may have some that this system knows nothing about. They stay in the list.
-        if app.has_own_logins {
+        if app.has_own_logins && app.linked.is_none() {
             for space in app.deleted_spaces.clone() {
                 if let Err(error) = app.delete_logins(space) {
                     eprintln!("alp: cannot delete the logins of a space: {error}");
@@ -743,6 +768,7 @@ impl App {
             }
         }
         app.welcome(!urls.is_empty())?;
+        app.start_link(&folder)?;
         Ok(app)
     }
 }
@@ -818,6 +844,7 @@ fn main() {
             }
             Ok(false) => {
                 browser.forget_closing_tab();
+                browser.exchange_tabs();
                 browser.note_last_changes();
                 browser.save_session(true);
                 browser.archive_when_closing();

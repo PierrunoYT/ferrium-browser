@@ -9,6 +9,8 @@ Notable changes to Alp are listed here. The format follows
 - Swipe left or right with two fingers over the sidebar to switch spaces.
 - Choose a profile for each space. Spaces with the same profile share cookies, logins and browsing history.
   Previous visits stay in the default profile.
+- Turn on “Show the same tabs in all windows” in Settings and restart Alp to share open and pinned tabs
+  between regular windows.
 
 ## [0.1.0] - 2026-12-28
 

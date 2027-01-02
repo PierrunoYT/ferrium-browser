@@ -212,7 +212,7 @@ pub fn place_near(index: usize, shown: &[usize], places: &[Option<usize>]) -> Op
     behind.iter().chain(before.iter().rev()).find_map(|index| places[*index])
 }
 
-#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Session {
     pub tabs: Vec<SavedTab>,
     /// The index of the tab to show. Without such a tab, the next start opens a new one.

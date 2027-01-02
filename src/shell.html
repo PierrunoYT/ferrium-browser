@@ -45,7 +45,7 @@
   <div id="players"></div>
   <div id="spaces" role="toolbar" aria-label="Spaces"></div>
   <span id="private" title="Alp forgets the pages, cookies and logins of this window when you close it" hidden>Private</span>
-  <span id="another" title="Not the main window. Alp puts these tabs into the archive when you close it." hidden>Extra window</span>
+  <span id="another" hidden></span>
 </div>
 <div id="bar">
   <button id="back" aria-label="Back"><svg viewBox="0 0 16 16"><path d="M13 8H3m4.5-4.5L3 8l4.500 4.500"/></svg></button>
@@ -172,6 +172,11 @@
     document.documentElement.style.setProperty("--sidebar", `${next.sidebar}px`);
     $("private").hidden = !next.private;
     $("another").hidden = !next.another;
+    $("another").textContent = next.linked ? "Linked window" : "Extra window";
+    $("another").title = next.linked
+      ? "Shows the same tabs as the main window. They stay open when you close this one."
+      : "Not the main window. Alp puts these tabs into the archive when you close it.";
+    $("shareWindows").checked = next.share_windows;
     $("kept").textContent = next.private
       ? "Deletes what websites have kept in this private window, which logs you out of them. The other windows keep theirs."
       : "Deletes what websites keep on this computer, which logs you out of them. Bookmarks, history and downloads stay.";
@@ -224,6 +229,13 @@
     arrangeTabs(next);
     stopTabKeyAt($("tabs").contains(document.activeElement) && itemAt(document.activeElement) || tabs.get(next.active));
     showSpaces(next);
+    // Only the main window changes spaces, but the name of this one stays easy to read.
+    if (next.linked && edited !== null) closeSpaceEditor();
+    $("title").disabled = next.linked;
+    $("title").style.opacity = next.linked ? "1" : "";
+    $("title").title = next.linked ? "Change spaces in the main window" : "Change this space";
+    // The button for a new space.
+    archived.previousElementSibling.hidden = next.linked;
     const place = next.tabs.findIndex(tab => tab.id === next.active);
     if (switched || place !== shownPlace) tabs.get(next.active)?.scrollIntoView({ block: "nearest", inline: "nearest" });
     shownPlace = place;

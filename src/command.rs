@@ -304,6 +304,8 @@ pub enum Command {
     CloseSmallWindowsAfter(Option<u32>),
     /// Whether a shortcut opens a small window from any program.
     OpenSmallAnywhere(bool),
+    /// Whether all windows but private and small ones have the same tabs, from the next start on.
+    ShareWindows(bool),
     /// Opens links of other programs to this site in a space.
     AddRoute {
         site: String,
@@ -490,6 +492,31 @@ pub enum Command {
     },
     #[cfg(not(windows))]
     StopFind,
+}
+
+impl Command {
+    /// Whether this changes spaces, their profiles or folders, rather than where tabs are. Opening and closing a folder
+    /// only changes what is on screen.
+    pub fn manages_spaces(&self) -> bool {
+        matches!(
+            self,
+            Self::AddSpace
+                | Self::AskForSpace(_)
+                | Self::EditSpace(_)
+                | Self::RemoveSpace(_)
+                | Self::AskForFolderPlace(_)
+                | Self::SpaceToFolder { .. }
+                | Self::FolderToSpace(_)
+                | Self::AddFolder(_)
+                | Self::AddFolderInside(_)
+                | Self::AddLiveFolder(_)
+                | Self::AskForFolderName(_)
+                | Self::RenameFolder { .. }
+                | Self::RemoveFolder(_)
+                | Self::MoveFolder { .. }
+                | Self::TidyTabs
+        )
+    }
 }
 
 #[cfg(not(windows))]

@@ -113,7 +113,7 @@ impl App {
         let pin = if tab.pinned { "Unpin tab" } else { "Pin tab" };
         let has_spaces = self.has_spaces();
         // Only the window that keeps its tabs could bring a pinned one back.
-        let can_pin = self.session.is_some() && (tab.pinned || tab.save().is_some());
+        let can_pin = self.keeps_tabs() && (tab.pinned || tab.save().is_some());
         let other = if self.can_archive() { "Archive other tabs" } else { "Close other tabs" };
         let right = match (self.can_archive(), has_spaces) {
             (true, _) => "Archive tabs below",

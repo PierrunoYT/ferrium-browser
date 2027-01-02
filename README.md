@@ -77,8 +77,11 @@ Alp is one of the open-source desktop apps from [Pierruno](https://pierruno.dev/
   macOS and Linux, their pages load again then.
 - **Colors.** The toolbar can take the color that a website names for it. This is off at first.
 - **Undo.** Closed or moved a tab by mistake? Bring it back.
-- **Several windows.** Move a tab to a new window, and back to the main one. The main window keeps its tabs for the next
-  start. When you close another one, its tabs go to the archive.
+- **Several windows.** By default, each window has its own tabs. Move a tab to a new window and back to the main one.
+  Other windows archive their tabs when they close. To see the same open and pinned tabs in every regular window,
+  turn on **Show the same tabs in all windows** in Settings and restart Alp. Each window can show a different tab
+  or space. Open, pin, move or close a tab in either window. Manage spaces, profiles and folders in the main window.
+  Private and small windows stay separate.
 - **Small windows.** Links of other programs can open in a small window, and a shortcut can open one from any program.
   Both are off at first.
 
